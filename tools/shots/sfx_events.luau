@@ -295,7 +295,7 @@ check(d.unlocked == 2, "map 2 unlocked")
 phase = "low"
 sc.stamina = sc.s.maxStamina * 0.22
 local lows = 0
-for _ = 1, 600 do
+for _ = 1, 2400 do -- maps 1-2 have long hunts since 2026-12-10 (Config.EARLY_STAMINA)
 	if sc.state ~= "play" then break end
 	frames(1)
 end

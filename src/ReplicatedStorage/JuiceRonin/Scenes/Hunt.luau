@@ -397,6 +397,7 @@ function Hunt:recalc()
 	self.pver = pr and pr.version or 0
 	local s = self.ctx.stats(self.run)
 	if self.newbie then s.maxStamina += NEWBIE_STAMINA end
+	s.maxStamina += Config.EARLY_STAMINA[self.map] or 0 -- variant C: long hunts on the first maps
 	self.s = s
 	-- rebirth damage multiplier, shown small after the map name ("x1.5 DMG"); nil without rebirths
 	local rb = s.rebirthDamage or 1

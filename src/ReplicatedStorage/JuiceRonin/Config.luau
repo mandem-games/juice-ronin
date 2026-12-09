@@ -244,6 +244,18 @@ Config.LATE_BOSS_HP = { [6] = 1.1e8, [7] = 2.5e9, [8] = 6.6e9, [9] = 3e11, [10] 
 	[13] = 1.4e15, [14] = 1e16, [15] = 2.2e17, [16] = 2e18, [17] = 2.4e19, [18] = 3.6e21, [19] = 2.3e22, [20] = 1.4e24,
 	[21] = 3e25, [22] = 9e26 }
 for m, k in Config.LATE_QUOTA do Config.Maps[m].quota *= k end
+
+-- Longer early hunts, variant C (2026-12-10, user picked "C" from a table: Now / A / C). Goal vs now: hunts on maps 1-2
+-- ~3x longer (map 1 ~80 s), half as many hunts before map 3, about the same time to the 2nd boss, more of it spent
+-- hunting (~70%), and the same 5-9 tree buys per stand visit (A had 14-19). Levers: extra max stamina on the early maps
+-- (added to the base, so "+2 max stamina" nodes still read true), a bigger quota on maps 1-2, and cheap tree prices
+-- cost up to EARLY_COST times more, so the bigger hauls buy the same number of levels. The markup is on the price, not
+-- the node: full below EARLY_COST_FROM coins, fading to none at EARLY_COST_TO (map 3 prices), so map 3+ pace stays.
+Config.EARLY_STAMINA = { [1] = 45, [2] = 55, [3] = 40, [4] = 25, [5] = 12 }
+Config.EARLY_QUOTA = { [1] = 1.9, [2] = 1.0, [5] = 1.8 }
+Config.EARLY_COST, Config.EARLY_COST_FROM, Config.EARLY_COST_TO = 3, 500, 2e4
+for m, k in Config.EARLY_QUOTA do Config.Maps[m].quota *= k end
+Config.Maps[2].bossHp = 2600 -- was 4000: with fewer, bigger buys the bot needed 5 hunts of chipping (2nd boss ~25% later)
 for m, hp in Config.LATE_BOSS_HP do Config.Maps[m].bossHp = hp end
 
 
@@ -589,7 +601,10 @@ Config.TreeIndex = {}
 for _, n in Config.Tree do Config.TreeIndex[n.id] = n end
 
 function Config.nodeCost(node, level: number): number
-	return math.floor(node.cost * node.growth ^ level + 0.5)
+	local raw = node.cost * node.growth ^ level
+	local a, b = Config.EARLY_COST_FROM, Config.EARLY_COST_TO
+	local f = raw <= a and 1 or (raw >= b and 0 or 1 - math.log(raw / a) / math.log(b / a))
+	return math.floor(raw * (1 + (Config.EARLY_COST - 1) * f) + 0.5) -- stays rising: the fade is slower than the price
 end
 
 ------------------------------------------------------------------ juice stand (was pachinko)

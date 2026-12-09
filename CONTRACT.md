@@ -463,3 +463,15 @@ Test: `tools/shots/funnels.luau` (FUNNELS OK). Studio Play: server log `[JuiceRo
   a weaker player's fled boss keeps its HP fraction, so the fight finishes next hunt. Maps 1-5 unchanged.
 - Replaces for maps 6-22 the rule "quota ~80-140 kills of the map's average fruit, quota in one run". Rewards, fruit
   HP/values and tree costs unchanged. balance22.luau (one-shot arrival budget) no longer models maps 6-22.
+
+## Longer early hunts, variant C (2026-12-10, user picked "C" from a Now / A / C table) — binding
+- Goal from the table: hunts on maps 1-2 ~3x longer (map 1 ~80 s, map 2 40-88 s), half as many hunts before map 3,
+  about the same time to the 2nd boss, ~70% of the time hunting, and still 5-9 tree buys per stand visit on map 1.
+- `Config.EARLY_STAMINA[map]` adds max stamina in `Hunt:recalc` (maps 1-5: +45 +55 +40 +25 +12; added to the base, so
+  node texts stay true and maps 3-5 fade out instead of a cliff). `Config.EARLY_QUOTA` (map 1 x1.9, map 5 x1.8),
+  map 2 boss HP 4000 -> 2600. `Config.nodeCost` marks cheap prices up x`EARLY_COST` (3) below 500 coins, fading to
+  none at 20000 (map 1 prices only), so the bigger map 1 hauls buy about the same number of levels.
+- Bot (tools/shots/progression.luau, 3 seeds), before -> after: hunts before map 3 10-12 -> 6; map 1 hunt 24-37 s ->
+  70-82 s; map 2 18-23 s -> 41-63 s; 1st boss 2:20-2:32 (hunt 3) -> 3:22 (hunt 2); 2nd boss 6:33-7:44 -> 7:40-7:47;
+  time hunting until the 2nd boss 60% -> 75%; buys per map 1 visit 7-11 -> 8-10. Maps 3-5 hunts 17-32 s -> 33-86 s.
+  Not matched: the first map 2 visit buys 27-32 and the next ones 2-19 (table: 16, 19). Whole game ~3 h 15 min.
