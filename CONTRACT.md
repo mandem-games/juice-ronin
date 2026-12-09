@@ -139,7 +139,7 @@ Store UI rule: every price button shows the robux icon + number; owned passes/sk
 show SOON greyed. Never auto-prompt a purchase without the player pressing a button.
 
 ## Late game & content (user request 2026-12-08: "мало урона для лейт гейма на 3-4 картах... надо оч долго долбить боссов. Оч много контента") — binding
-Balance (Config, done by lead): quotas ~80-140 kills of the map's average fruit; boss HP ~20-30 s of slashing with the
+Balance (Config, done by lead; maps 6-22 replaced 2026-12-09, see "Longer late game"): quotas ~80-140 kills of the map's average fruit; boss HP ~20-30 s of slashing with the
 tree levels that map's income buys; late fruit values/HP rescaled; maps 7 Spirit Garden and 8 Golden Palace with fruits
 spiritplum, lotus, goldapple, crownmango. 22 new tree nodes (`needMap`), 8 new run cards, 45 quests.
 
@@ -452,3 +452,14 @@ Test: `tools/shots/funnels.luau` (FUNNELS OK). Studio Play: server log `[JuiceRo
 - COIN PACK = max(old size `Config.coinBase`, 10 min of `Config.incomePerMin`). `data.incomeRate` is a running average
   of coins a minute kept by Game.client (sampled every 30 s outside the menu, Robux pack coins excluded), capped at
   all coins ever earned per minute. Daily coins = max(old, income x {1,1.5,2,3,4,5,10} minutes). Quest coins stay on coinBase.
+
+## Longer late game: maps 6-22 take several hunts (2026-12-09, user: "Yes, lengthen them") — binding
+- Before: maps 6-22 each fell in one hunt (income and damage both grow ~x10 a map), whole game ~54 min of hunting.
+- `Config.LATE_QUOTA[m]` multiplies the quota of maps 6-22 (x10-80). The quota carries over between hunts
+  (`data.quota`), so the map takes a steady number of hunts with no wall: progression bot (tools/shots/progression.luau,
+  3 seeds) maps 6-8 3-4 hunts, 9-12 4-6, 13-17 4-5, 18-22 5-8; whole game ~3 h 10 min (102-105 hunts).
+- `Config.LATE_BOSS_HP[m]` sets the boss HP of maps 6-22 from the bot's measured boss DPS (late double strike, flurry,
+  bolts and clones killed the old bosses in 0-2 s). Bot boss fight summed over hunts: mostly 10-40 s (spread 1-57 s);
+  a weaker player's fled boss keeps its HP fraction, so the fight finishes next hunt. Maps 1-5 unchanged.
+- Replaces for maps 6-22 the rule "quota ~80-140 kills of the map's average fruit, quota in one run". Rewards, fruit
+  HP/values and tree costs unchanged. balance22.luau (one-shot arrival budget) no longer models maps 6-22.

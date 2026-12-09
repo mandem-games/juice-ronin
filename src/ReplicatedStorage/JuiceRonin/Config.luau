@@ -229,6 +229,24 @@ Config.Maps = {
 	},
 }
 
+-- Longer late game (2026-12-09, user: "Yes, lengthen them" to "should maps 6-22 take several hunts each?"). Before,
+-- maps 6-22 each fell in one hunt and the whole game took ~54 min. The quota carries over between hunts (data.quota),
+-- so a quota several times what one hunt collects gives a steady number of hunts per map with no wall.
+-- Bot target (tools/shots/progression.luau): maps 6-8 ~3 hunts, 9-12 ~4-5, 13-17 ~5, 18-22 ~6; whole game ~3 h.
+-- Boss HP on maps 6-22: measured boss DPS of the progression bot at the end of each map (an unkillable boss, 8 s)
+-- x 15 s, so the bot kills it in ~15 s and a weaker build lands near the 20-30 s rule (a fled boss keeps its HP, so
+-- slower builds finish it next hunt - no wall). Maps 18-22: set from the measured kill times (DPS grows ~x15-30 a map there). Before, these
+-- bosses died in 0-2 s (double strike, flurry, bolts and clones add up late).
+-- Replaces the rule "quota ~80-140 kills of the map's average fruit" for maps 6-22 (now x LATE_QUOTA of that).
+Config.LATE_QUOTA = { [6] = 12, [7] = 20, [8] = 10, [9] = 40, [10] = 28, [11] = 28, [12] = 28, [13] = 40, [14] = 40,
+	[15] = 60, [16] = 65, [17] = 60, [18] = 80, [19] = 50, [20] = 52, [21] = 75, [22] = 50 }
+Config.LATE_BOSS_HP = { [6] = 1.1e8, [7] = 2.5e9, [8] = 6.6e9, [9] = 3e11, [10] = 2.4e12, [11] = 5e13, [12] = 3e14,
+	[13] = 1.4e15, [14] = 1e16, [15] = 2.2e17, [16] = 2e18, [17] = 2.4e19, [18] = 3.6e21, [19] = 2.3e22, [20] = 1.4e24,
+	[21] = 3e25, [22] = 9e26 }
+for m, k in Config.LATE_QUOTA do Config.Maps[m].quota *= k end
+for m, hp in Config.LATE_BOSS_HP do Config.Maps[m].bossHp = hp end
+
+
 ------------------------------------------------------------------ base hunt stats (before tree/cards)
 Config.Base = {
 	damage = 1,

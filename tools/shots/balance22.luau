@@ -1,3 +1,5 @@
+-- NOTE 2026-12-09: maps 6-22 now need several hunts each (Config.LATE_QUOTA, quota carries over); this one-shot budget
+-- model no longer matches them. Judge pacing with tools/shots/progression.luau; use this one for relative stat checks.
 -- Balance check for maps 1-22 (2026-12-08): python -I -X utf8 tools/shot.py tools/shots/balance22.luau
 -- For each map: the tree a player has when arriving there, then the boss kill time and the quota time.
 -- Build on arrival at map m:

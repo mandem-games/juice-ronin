@@ -144,7 +144,7 @@ stateDiagram-v2
 
 | Файл | Назначение | Главное API |
 |---|---|---|
-| `Config.luau` | **Весь баланс**: фрукты, 22 карты (квота, HP босса, трата стамины, награда), дерево, карточки, мечи, квесты, перерождение, формат сохранения. | `Config.stats(data, run)`, `Config.fruitWeights`, `Config.nodeCost`, `Config.newData`, `Config.doRebirth`, `Config.dailyReward` |
+| `Config.luau` | **Весь баланс**: фрукты, 22 карты (квота, HP босса, трата стамины, награда; для карт 6-22 квоту умножает `LATE_QUOTA`, HP босса задаёт `LATE_BOSS_HP`), дерево, карточки, мечи, квесты, перерождение, формат сохранения. | `Config.stats(data, run)`, `Config.fruitWeights`, `Config.nodeCost`, `Config.newData`, `Config.doRebirth`, `Config.dailyReward` |
 | `Premium.luau` | Каталог Robux (продукты, пассы, подписка, скины), общий для клиента и сервера. `id = 0` — товар ещё не создан: в Studio выдаётся бесплатно, в живой игре кнопка показывает SOON. | `Premium.find`, `Premium.newState`, `Premium.apply(stats, state)` |
 | `Tutorial.luau` | Обучение первой сессии: одна стрелка и одна строка за раз. `data.tut` = 1…5, 99 — пройдено. | `Tutorial.step`, `active`, `set`, `finish`, `arrow`, `label` |
 | `Funnels.luau` | Шаги воронок для Creator Hub → Analytics. Клиент только называет шаг, сервер проверяет и пишет. Онбординг идёт строго по порядку. | `Funnels.ob(ctx, key)`, `Funnels.step(ctx, funnel, n)`, `repair`, `markLegacy` |
@@ -191,7 +191,7 @@ stateDiagram-v2
 | `build.py` | Сборка без Rojo в `build/JuiceRonin.rbxlx` и проверка синтаксиса всех файлов через `luau.exe`. |
 | `shot.py` | Тест без Studio: склеивает все модули, запускает сценарий из `tools/shots/` в `luau.exe` и сохраняет кадры PNG. В сценарии доступны `ctx`, `frames(n)`, `move`, `click`, `device`, `shot("имя")`. |
 | `server_test.py` | Тест серверного скрипта без Studio: поддельные DataStore с отказами по заказу, виртуальные часы. `python tools/server_test.py tools/server/save_safety.luau` должен напечатать `SAVE SAFETY OK`. |
-| `shots/*.luau` | Сценарии. Проверочные печатают `... OK` или `FAIL`: `first10`, `funnels`, `sfx_events`, `hunt_premium`, `balance22` и другие. |
+| `shots/*.luau` | Сценарии. Проверочные печатают `... OK` или `FAIL`: `first10`, `funnels`, `sfx_events`, `hunt_premium`, `balance22` и другие. `progression` — бот играет с нуля все 22 карты и печатает, сколько охот ушло на карту и сколько длился босс (темп: карты 6-22 по 3-8 охот, вся игра ~3 ч). |
 | `art.py` | Генератор всего пиксель-арта → `Sprites.luau` + лист спрайтов. |
 | `sfx.py` | Синтез 8-битных звуков и музыки → `.ogg` + `SfxMap.luau`. |
 | `studio_sync.py` | Заливает `src/` в уже открытый Studio без нового окна. |
