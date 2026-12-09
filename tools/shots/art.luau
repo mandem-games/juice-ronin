@@ -1,0 +1,27 @@
+canvas:copyFrom(Art.field(1, Config.Maps[1]))
+local names = {"apple","cherry","grapes","lemon","banana","melon","pear","blueberry","kiwi","pepper","coconut","dragonfruit","peach","moonfruit","starfruit","prismfruit"}
+for i, n in names do
+	local x, y = 40 + (i - 1) % 8 * 50, 60 + math.floor((i - 1) / 8) * 40
+	canvas:rect(x + 2, y + 15, 12, 2, Canvas.mix(Canvas.hex(0x6FB24A), Canvas.OUTLINE, 0.4))
+	canvas:blit(Art.get(n), x, y)
+end
+canvas:blit(Art.golden("apple"), 40, 150)
+canvas:blit(Art.diamond("grapes"), 70, 150)
+local t, b = Art.halves("melon", 0xF0607A)
+canvas:blit(t, 100, 145); canvas:blit(b, 104, 160)
+canvas:blit(Art.get("samurai_slash2"), 200, 140)
+canvas:blit(Art.get("samurai_idle"), 250, 140, {flip = true})
+canvas:blit(Art.silhouette("samurai_slash1"), 290, 140)
+canvas:blit(Art.get("powerstar"), 340, 150)
+canvas:blit(Art.get("shuriken"), 370, 150, {rot = 0.8})
+canvas:blit(Art.bottle(0xE8483A), 400, 150); canvas:blit(Art.bottle(0x8B4FC8), 410, 150); canvas:blit(Art.bottle(0xF2D640), 420, 150)
+canvas:bar(6, 5, 100, 9, 0.7, Canvas.hex(0xE8483A))
+canvas:text("7.1/10", 56, 6, Canvas.WHITE, {align="center", outline=Canvas.OUTLINE})
+canvas:blit(Art.get("star_icon"), 352, 4)
+canvas:bar(364, 6, 110, 7, 0.4, Canvas.hex(0xFFC83A))
+shot("art_field")
+canvas:copyFrom(Art.wall())
+canvas:blit(Art.get("machine"), 362, 34)
+canvas:blit(Art.get("vending"), 20, 170)
+canvas:blit(Art.get("shelf"), 20, 60)
+shot("art_wall")

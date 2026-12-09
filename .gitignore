@@ -1,0 +1,12 @@
+# rebuilt by tools (python tools/build.py, tools/shot.py, tools/art.py, tools/sfx.py)
+build/
+tools/out/
+__pycache__/
+*.pyc
+# local notes on genre mechanics (strings from another game's files) - not for the repo
+analysis/
+tools/meta_strings.py
+tools/unityfs_strings.py
+# secrets never go in the repo (ROBLOX_API_KEY lives in the environment)
+.env
+*.key

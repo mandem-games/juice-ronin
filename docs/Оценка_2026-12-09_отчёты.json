@@ -1,0 +1,699 @@
+[
+ {
+  "lens": "tech",
+  "score": 4,
+  "summary": "The client-side game loop is solid: drawing goes through buffers, scene errors are caught, and frame cost is fine on desktop. The server save layer is the weak spot. A single failed DataStore read on join silently starts the player from zero, and that empty save then overwrites their real progress. The same happens to Robux purchases, which are kept in a separate store. Every write is a SetAsync wrapped in pcall, with no retry, no session lock and no logging. The trust model is client-written, so the seed cap and the leaderboard can both be bypassed. The cap gives +30 seeds on every Save call, and data.earned goes onto the global board without any check. Pressing New Game leaves data.appliedGrants as nil, so every premium push after that throws, and the reset also wipes golden seeds the player paid for. Performance is acceptable on desktop. Map-22 hunt costs 12-13 ms average (23 ms worst) in the luau.exe interpreter. But the first screen a new player sees (menu plus the controls overlay) costs 22 ms average and 54 ms worst, because every modal re-shades the full screen on every frame. FPS on phones has never been measured. The funnel works but is partly misleading: step 10 can fire before step 6, the recurring Hunt funnel drops Card Picked when the boss shows up first, and onboarding dedup relies on a save that is flushed only every 8 s.",
+  "findings": [
+   {
+    "title": "A DataStore read failure on join starts a fresh save that overwrites real progress",
+    "impact": 5,
+    "what": "load.OnServerInvoke makes one GetAsync call with no retry. If the call errors, data stays nil, but loaded[player] is still set to true and nil goes to the client. The client treats nil as a brand-new player: Config.newData(), tutorial restarts, funnel steps fire again. Its first Save then becomes cache[player], and write() puts it in the DataStore within 30 s and again on PlayerRemoving. One DataStore hiccup (Roblox outages and throttling do happen) permanently wipes that player's progress. There is also no session lock: if a player hops servers quickly, the new server can read the save before the old server's PlayerRemoving SetAsync lands, and the last writer wins. Separately, the client checks data.v ~= SAVE_VERSION and resets to newData, so any future SAVE_VERSION bump wipes everyone.",
+    "evidence": "Main.server.luau:377-389 (single pcall GetAsync, no retry, loaded=true even on failure); Game.client.luau:212-215 (nil or a version mismatch gives newData); Main.server.luau:533-538 (write = pcall SetAsync, result ignored, lastWrite set even on failure); 540-565 (Save handler replaces cache with whatever the client sends); 567-575 (PlayerRemoving writes the cache).",
+    "verified": true,
+    "fix": "Return a distinct 'load failed' result instead of nil: retry GetAsync 3-5 times with backoff, and if it still fails, mark the player as readOnly and kick or retry rather than letting the client start fresh. Never write() for a player whose load did not succeed. Use UpdateAsync with a session lock (lockedBy = JobId, lockedAt) and refuse or wait on a fresh lock held by another server. Check write() results and retry, and warn so failures show in logs. Migrate the save version instead of resetting it.",
+    "effort": "medium",
+    "conflictsWithUserDecision": "None. Keep the _v2 store names; renaming stores again would be another wipe (the user's 2026-12-09 wipe decision used new store names)."
+   },
+   {
+    "title": "Robux purchases can be lost: an empty premium table can overwrite the real one, and acks run ahead of the main save",
+    "impact": 5,
+    "what": "(a) loadPrem: if GetAsync fails 3 times, p = newPrem() and premReady=true, so the player looks like they own no tokens, skins or boosts. On leave, savePrem SetAsyncs that empty table over their real purchases. (b) Seed and coin packs: the client adds the seeds, calls save(true) and sends Ack. The Ack handler removes the pending grant and writes the premium store at once, but the main save is only written every 30 s (write() pcall, no retry). If that write fails or the server dies, the paid seeds are gone and the premium store says they were delivered. (c) ProcessReceipt calls grant(), which changes p.tokens / p.pending / seedCredit before savePrem. If savePrem fails, only the receipt mark is undone, so Roblox's retry grants a second time (double tokens or double pending packs).",
+    "evidence": "Main.server.luau:129-149 (loadPrem falls back to newPrem after failures), 151-157 (savePrem SetAsync), 240-250 (grant before save, partial rollback), 331-342 (Ack removes pending and saves the premium store), 562-564 (main save throttled to 30 s); Game.client.luau:288-301 (apply, save(true), then Ack immediately).",
+    "verified": true,
+    "fix": "If the premium load fails, do not set premReady and never savePrem a fallback table; retry, and return NotProcessedYet from ProcessReceipt in the meantime. In the Ack handler, call write(player) for the main save first and remove the pending grant only if that write succeeds. In ProcessReceipt, deep-copy p before grant() and restore it if the save fails, or use UpdateAsync that applies the grant and the receipt id in one write.",
+    "effort": "medium",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "New Game sets data.appliedGrants to nil, so every premium push throws; the reset also wipes paid seeds",
+    "impact": 3,
+    "what": "Menu 'yes' runs table.clear(data) and copies in Config.newData(), which has no appliedGrants field. Game.client only creates appliedGrants once at startup. From then on, applyState runs 'for _ in data.appliedGrants' and errors on every Premium push (purchases, UseToken, Ack echoes). Seed and coin packs bought later in that session are never applied or acked until the player rejoins, and the toast never shows. The same reset also sets golden seeds (data.seeds) to 0. Golden seeds are sold for Robux and are explicitly kept on rebirth.",
+    "evidence": "Scenes/Menu.luau:183-189 (table.clear + newData, keeps only data.ob); Config.luau:765-795 (newData has no appliedGrants); Game.client.luau:278 (set once), 290 and 304 (index and iterate it inside applyState).",
+    "verified": true,
+    "fix": "Make applyState use 'data.appliedGrants = data.appliedGrants or {}', or add appliedGrants = {} to Config.newData(). In New Game, keep seeds, appliedGrants, cosmetics and blades, as rebirth does (Config.doRebirth keeps seeds).",
+    "effort": "small",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "Seed cap is easy to bypass and the leaderboard is fully client-controlled",
+    "impact": 3,
+    "what": "Seeds are sold for Robux (200 seeds = 349 R$), and the server's only economic guard is the seed cap. But the allowance is old + 30 + 60/min on every Save, so firing Save 100 times in a row adds 3000 seeds (worth about 5000 R$). A Save sent before Load skips the check entirely (old == nil) and is written to the DataStore at once, because lastWrite is nil. The global top-10 shows data.earned straight from the client save with no plausibility check, so one exploiter with an executor takes rank 1 permanently (encodeScore accepts anything up to 1e300). Pass effects are applied from ctx.premium on the client, so exploiters get VIP, x2 coins and auto-hunt for free. That last part is accepted under the client-side trust model. The Leaderboard RF calls pushBoard(force) on every invoke, with no per-player rate limit, so it can be spammed into ordered-store SetAsync calls.",
+    "evidence": "Main.server.luau:540-558 (+30 per save; skipped when old == nil); 562-563 (immediate write when lastWrite is nil); 407-423 (pushBoard takes tonumber(data.earned)); 481-482 (force push on every RF call); Premium.luau:24 (seeds200 = 349 R$); Game.client.luau:387-390 (stats from client-side ctx.premium).",
+    "verified": true,
+    "fix": "Replace the flat +30 with a token bucket per player (for example 60/min with a burst of 30, kept across saves and not reset per save). Ignore Save until Load has succeeded. Cap how fast earned may grow per minute using the server's view of unlocked/rebirths (for example a multiple of Config.Maps[unlocked].reward * rebirth multiplier per minute); if it grows faster, clamp it and keep the player off the board. Rate-limit the Save, Leaderboard and Daily remotes per player (a token bucket like the one on Track).",
+    "effort": "medium",
+    "conflictsWithUserDecision": "Not a user decision, but it touches the design choice in Main.server.luau:5-7 that the simulation runs on the client. The fix keeps that model and only adds server plausibility caps."
+   },
+   {
+    "title": "Every overlay re-shades the full 480x270 screen per pixel, so the first screen a new player sees is the most expensive one",
+    "impact": 3,
+    "what": "Measured with luau.exe on a desktop CPU (scratch driver tech_bench.luau): menu with the first-launch controls overlay averages 21.8 ms and peaks at 54 ms per frame. Stand averages 4.8-6.3 ms, map-1 hunt 2.8 ms, and the map-22 stress hunt 12.3-13.1 ms (23.5 ms worst, 704 particles). The card notes 14-20 ms for the menu and 18-23 ms for the hunt in Studio, and that FPS in a real client or on a phone has never been checked. A phone CPU is usually several times slower, so the menu, every modal and the draft or results shade probably run at about 15-30 FPS on mid-range phones (unverified on device). Canvas:shade does a buffer read, 3 lookups and a write for all 129,600 pixels on every frame a modal is open. Fx at the 900-particle cap calls table.remove(parts, 1), an O(n) shift, for each new particle.",
+    "evidence": "Canvas.luau:115-139 (per-pixel shade); Overlay.luau:122, Scenes/Menu.luau:365, MapPanel.luau:292, Scenes/Shop.luau:1522, Scenes/Hunt.luau:3345 (full-screen shade every frame); Fx.luau:9,17 (cap + table.remove(...,1)); measurements: tools/out/shots/tech_menu.png, tech_spawn_map22_*.png runs.",
+    "verified": true,
+    "fix": "When a modal opens, shade the frame once into a cached buffer (the background under modals is static or nearly so) and copyFrom it each frame, or shade only the area outside the panel. In Fx, replace the oldest particle with swap-remove. Add a client FPS sample to analytics (for example the median frame ms per scene, sent once per session over Track) so device performance is measured instead of guessed.",
+    "effort": "small",
+    "conflictsWithUserDecision": "None. Keeps the binding single-buffer, dither-only visual rule (CONTRACT.md 'Visual rule')."
+   },
+   {
+    "title": "Funnel data is partly misleading: steps fire out of order, the recurring funnel drops steps, and dedup is fragile",
+    "impact": 2,
+    "what": "(a) 'First Boss Beaten' (step 10) is logged when the boss dies, often inside the first hunt and before steps 6-9, so 5/37 is not a conversion from step 9. 'Map 3 Opened' has the same problem. (b) The recurring Hunt funnel ignores any step <= the last one logged, so when the boss appears (step 3) before the first card pick (step 2), Card Picked is never logged in that session, and Card Picked rates come out understated. (c) Onboarding dedup is client-side (data.ob) and saved with ctx.save(), which only marks the save dirty; the flush happens within 8 s or on an unreliable leave hook. The server dedups only per session, so a player who quits within 8 s of a step resends it next session. Whether Roblox dedups onboarding steps per user is unverified. (d) After the _v2 wipe, every returning player has data.ob == nil and runs == 0, so they count as new in the onboarding funnel during days 1-2.",
+    "evidence": "Scenes/Hunt.luau:992-994 (boss1/map3 at boss kill) vs 1667 (huntEnd1 at commit); Main.server.luau:83-97 (step <= sess.step returns); Scenes/Hunt.luau:659 (Boss Appeared) and 1466 (Card Picked); Funnels.luau:43-52 (ctx.save() without now); Game.client.luau:233-240, 516, 520-522 (8 s flush, AncestryChanged).",
+    "verified": true,
+    "fix": "Move 'boss1' and 'map3' after 'hunts5', or log them on the next commit after the kill so the order is monotonic. Track bosses in the recurring Hunt funnel instead. In logFunnel, allow out-of-order steps only for optional steps, or give Card Picked and Boss Appeared their own funnel. In Funnels.ob, call ctx.save(true) (it fires at most 13 times per player). Read days 1-2 with the wipe in mind.",
+    "effort": "small",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "Recent progress is lost on quit, and write failures are silent",
+    "impact": 2,
+    "what": "Hunt:commit (loot, seeds, runs) and quest claims call ctx.save() without now, so they reach the server only on the next 8 s autosave. The fallback is player.AncestryChanged on the client, which usually does not get to fire a remote on disconnect. A player who finishes a hunt and closes the game within 8 s loses that hunt. On the server, write() ignores SetAsync errors, so throttling during shutdown or a DataStore outage loses data with no log line. BindToClose and PlayerRemoving both write every player, which doubles the writes exactly when the budget is tightest.",
+    "evidence": "Scenes/Hunt.luau:1659-1670 (commit then ctx.save()); Quests.luau:210-211; Game.client.luau:516, 520-522; Main.server.luau:533-538, 567-584.",
+    "verified": true,
+    "fix": "Call ctx.save(true) at the end of commit, on quest claims and on tree purchases (all rare events). In write(), check the result and retry 2-3 times with a warn. In BindToClose, write in parallel (task.spawn per player, wait for all) and skip players PlayerRemoving already saved.",
+    "effort": "small",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "A scene error leaves a permanent red bar with no way out; a nil EditableImage gives a blank screen",
+    "impact": 2,
+    "what": "frame() catches update/draw errors but keeps calling the same broken scene on every frame, so the player sees a frozen frame with red text forever and the only way out is to rejoin. ctx.go during a wipe runs outside the pcall, and it assigns current before enter(), so an error in enter leaves a half-built scene that errors on every frame. CreateEditableImage can return nil when a device runs out of memory budget (unverified how often). The assert then kills the whole client script: no game, no message. Rejoining puts the player back into the same Load path.",
+    "evidence": "Game.client.luau:481-492 (pcall + red bar, no recovery), 470-477 (ctx.go outside pcall), 391-402 (current set before enter), 29-30 (assert).",
+    "verified": true,
+    "fix": "Count consecutive scene errors; after about 30, auto-switch to 'Shop' (or 'Menu') and send one Track event with the error text, so it shows up in analytics. Wrap ctx.go/enter in a pcall. Replace the assert with a visible TextLabel message, like presentOk does.",
+    "effort": "small",
+    "conflictsWithUserDecision": "None. A fallback error TextLabel already exists in presentOk; the visual rule covers game UI, not crash messages."
+   }
+  ],
+  "remove": [
+   "The flat '+30 seeds per Save' allowance in Main.server.luau:548: it makes the seed cap meaningless",
+   "The ability to write a save before Load has succeeded (Main.server.luau:540-565 with old == nil)",
+   "Wiping golden seeds and appliedGrants on New Game (Menu.luau:183-189)"
+  ],
+  "keep": [
+   "Server-owned premium state in a separate store, with a receipt id memo (Main.server.luau:120-254)",
+   "Server-owned daily streak (Main.server.luau:491-528, 544)",
+   "Track remote token bucket and server-side step validation (Main.server.luau:105-118)",
+   "Log-scale leaderboard encoding above 1e15 (Main.server.luau:395-405)",
+   "pcall around scene update/draw and the clear message when the Mesh/Image APIs are disabled (Game.client.luau:445-492)",
+   "Buffer-based Canvas with row copies in rect (Canvas.luau:84-104) and pre-baked backgrounds via copyFrom",
+   "Studio memory-only stores (no live data writes from Studio)"
+  ],
+  "bugs": [
+   "Main.server.luau:381-388 - when GetAsync fails, the server still returns nil and sets loaded=true, so the client starts from newData and its first Save overwrites the real save",
+   "Main.server.luau:138 - when premium GetAsync fails 3 times, newPrem() is used and savePrem on leave overwrites the real purchases",
+   "Main.server.luau:240-250 - grant() changes premium state before savePrem; on failure only the receipt mark is rolled back, so a retry double-grants",
+   "Main.server.luau:331-338 - Ack removes the pending seed/coin grant and saves the premium store before the main save holding the applied seeds is written (main save throttled to 30 s at 562)",
+   "Main.server.luau:548 - +30 seed allowance on every Save; repeated Saves bypass the cap",
+   "Main.server.luau:546 - no seed cap when cache is nil (Save before Load), and write() runs at once",
+   "Game.client.luau:304 - 'for _ in data.appliedGrants' throws after Menu New Game (Menu.luau:186 clears data; Config.newData has no appliedGrants)",
+   "Menu.luau:186-187 - New Game sets paid golden seeds to 0",
+   "Main.server.luau:93 - the recurring funnel drops 'Card Picked' when 'Boss Appeared' (step 3) was logged first in the session",
+   "Scenes/Hunt.luau:993 - onboarding step 10 is logged mid-hunt, before step 6"
+  ],
+  "quickWins": [
+   "Game.client.luau applyState: data.appliedGrants = data.appliedGrants or {} (one line, fixes the New Game crash)",
+   "Main.server.luau load: retry GetAsync, and on failure do not mark the player loaded and do not accept Saves from them",
+   "Main.server.luau Save handler: ignore the call if not loaded[player]; replace '+30 per save' with a persistent per-player token bucket",
+   "Ack handler: write(player) the main save first, then remove the pending grant",
+   "Funnels.ob: ctx.save(true) instead of ctx.save()",
+   "Hunt:commit and quest claim: ctx.save(true)",
+   "Overlay/Menu: shade the background once into a cached buffer when the modal opens instead of every frame",
+   "Leaderboard RF: per-player rate limit and an earned-growth plausibility cap before pushBoard"
+  ]
+ },
+ {
+  "lens": "ui",
+  "score": 6,
+  "summary": "I rendered 39 frames with my own drivers (scratchpad eval_ui/ui_tour.luau and ui_maps.luau, tags ui_*). They cover the menu, the control picker, the tutorial hunt, the draft, the boss, the offer, results, the early, tutorial and late stand, the early and late tree, all store tabs, quests, rebirth, settings, daily, leaderboard, the late hunt on PC and phone, the pad stand, and 8 late map fields. The visual identity is strong and consistent: one outline colour, one font, one panel style. The readability rule is respected (no text below 6x7, buttons 20px or taller), and the early stand reads well. The problems are hierarchy and late-game legibility. On the stand, the two Robux buttons are the brightest, animated elements. The main progression button, UPGRADES, is a dull brown tab with no affordability signal, and in the tree affordable nodes look almost the same as unaffordable ones. The first hunt ends on a Robux offer before the player sees any results. Late game breaks in three places: big numbers render as multipliers (\"2.91Sx\" draws as \"2.915x\"), the street sky becomes a solid wall of lanterns, and the hunt field fills with big yellow \"+N FRUIT NAME\" text. On PC the integer-only scale wastes about 40% of a maximized 1080p window.",
+  "findings": [
+   {
+    "title": "Big-number suffixes render as multipliers or words (\"2.915x\", \"+313QI\", \"NO\")",
+    "impact": 4,
+    "what": "Font.num appends mixed-case suffixes (Sx, Qi, Sp, Oc, No, Dc). The font has no lowercase letters except a special multiplier glyph 'x'. So 2.91e21 draws as '2.91S' plus the multiplier x, which reads as '2.915x', right next to the purple rebirth chip 'x3'. Qi draws as QI and No as the word NO. The boss reward line also uses '$' while everything else uses the coin sprite. Every player past about map 12 reads their main currency wrong.",
+    "evidence": "Font.luau:3 (lowercase maps to uppercase except x), Font.luau:43 (x glyph), Font.luau:146-147 (units table). Seen in tools/out/shots/ui_p_stand_late.png (coin counter '2.915x' + 'x3'), ui_pc_stand_late.png (labels '+5.375x', '+313QI'). Hunt.luau:3321 'BOSS REWARD $'.",
+    "verified": true,
+    "fix": "Use suffixes that survive uppercase and contain no x: K M B T Q, then AA AB AC... or 'E21'. Draw the suffix in gold so it reads as a unit, not a digit. Keep lowercase x only for multipliers. Replace '$' in Hunt.luau:3321 with the coin sprite, as in Shop.drawLeft.",
+    "effort": "small",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "Stand hierarchy: the Robux buttons outshine UPGRADES, which has no 'can buy' signal",
+    "impact": 4,
+    "what": "On the stand the eye goes first to the gold STORE button (constant glint sweep) and the pulsing, twinkling NIGHT SHIFT+ button. UPGRADES is the progression button the loop depends on, but it is a plain brown tab that looks identical to STAND. Its active state is a slightly lighter brown, and it shows no badge when an upgrade is affordable. Quests, gift, vending and rebirth all get red '!' badges; UPGRADES never does. This lines up with the drop between Second Hunt Started (37) and First Boss Beaten (5): players are not pushed back into the tree.",
+    "evidence": "Shop.luau:2328-2329 (STAND/UPGRADES via c:button with WOOD 0x7A4E2E vs WOOD_ON 0xA8703E, no badge), Shop.luau:2538-2559 (STORE glint every 1.7 s), Shop.luau:2502-2535 (NIGHT pulsing body plus stars), Shop.luau:2622-2634 (badges on the other buttons). Screens: ui_p_stand_early.png, ui_p_stand_late.png.",
+    "verified": true,
+    "fix": "Make UPGRADES a coloured action button (green, like BUY buttons) with a bobbing coin+'!' badge whenever any open node is affordable. When it has been affordable for 10 s or more, pulse it the way GO HUNT pulses when idle. Show the selected tab clearly: a gold 1px frame plus a darker inset for STAND/UPGRADES, not just a lighter brown. Calm the Robux buttons: STORE glint once every 8-10 s instead of continuously, NIGHT SHIFT+ static with only 1-2 twinkles.",
+    "effort": "small",
+    "conflictsWithUserDecision": "The user asked for the NIGHT SHIFT+ button 'so it is visible' (2026-12-08). Keep its place and colour, just stop the constant animation."
+   },
+   {
+    "title": "First-ever hunt ends on a Robux offer before any results",
+    "impact": 4,
+    "what": "When stamina runs out, the game always opens 'OUT OF STAMINA' with a 228x34 green '+5 STAMINA [robux] 19' button, a 6 s countdown, and a smaller grey NO THANKS button. This happens on the tutorial hunt too, even though the tutorial already hides the other Robux UI (AUTO, BOSS summon, STORE). On the very first run the copy reads 'BOSS AT 100%!', which sounds like progress but means the boss has full HP. 'First Hunt Finished' is logged in commit() from openResults, after the offer. So the 20% drop between steps 5 and 6 includes anyone who leaves at this screen.",
+    "evidence": "Hunt.luau:2103 (openOffer if continues < MAX_CONTINUES, no tut check), Hunt.luau:1577 (OFFER_BW 228x34 vs NO 128x22), Hunt.luau:46 (OFFER_TIME 6), Hunt.luau:1598 (copy), Hunt.luau:1667/1693 (huntEnd1 logged in commit from openResults). Screen: ui_p_hunt_offer.png. Hunt.luau:1836 shows canSummon already checks 'not self.tut'.",
+    "verified": true,
+    "fix": "Skip the offer when self.tut (runs == 0) and go straight to results, as AUTO and SUMMON already do. Show the hook only when it is true and encouraging: 'BOSS: 12% HP LEFT!' when boss HP is under 50%, otherwise 'KEEP HUNTING?'. Optionally log a separate funnel event when the offer opens so its share of the churn becomes measurable.",
+    "effort": "small",
+    "conflictsWithUserDecision": "None. The continue product stays (user: 'сделай все пункты'); it is only hidden in the tutorial run, in line with the approved tutorial plan."
+   },
+   {
+    "title": "Skill tree: affordable and unaffordable nodes look the same; no cost on tiles",
+    "impact": 3,
+    "what": "Every unbought node is the same grey NODE_OFF tile with a dimmed icon and '0/10'. The only affordability cue is a 5x5 green '+' pip on the corner, which is barely visible on a phone. Names and costs exist only in a tooltip that needs a tap, then 'TAP AGAIN'. With 1.06K coins in ui_p_tree_early.png you cannot tell which of 7 nodes you can buy. Late-game tiles are clipped at the viewport edge ('/10', '5/'), which looks broken.",
+    "evidence": "Tree.luau:498-517 (fill = NODE_OFF unless bought, pip 3x5 / 5x3 px), Tree.luau:519-527 (badge shows lv/max only), Tree.luau:582 (TAP AGAIN). Screens ui_p_tree_early.png, ui_p_tree_late.png.",
+    "verified": true,
+    "fix": "Unbought but affordable: branch-colour border (2px) and a full-brightness icon. Unaffordable: dim. For unbought nodes, replace the '0/10' pill with the cost ('coin 120', green if affordable, red if not). On touch, the first tap opens the tooltip with a real 20px+ green BUY button instead of 'TAP AGAIN'. Fade nodes at the viewport edge with a 6px dither instead of hard-clipping their badges.",
+    "effort": "medium",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "PC/tablet letterbox: integer scale wastes 35-50% of the window",
+    "impact": 3,
+    "what": "layout() floors the scale whenever fit >= 2. A maximized windowed Roblox on a 1080p monitor has a client area of roughly 1920x1009, so fit 3.74 drops to 3 and the game is 1440x810, about 60% of the window. At 1366x768 (fit 2.84 to 2) it is 960x540, 49%. On an iPad, 1024x768 logical (fit 2.13 to 2) gives 66%. Phones are fine (fit < 2 uses exact fit). Thick black bars make the game look small and cheap on PC, where text is already the size the user complained about ('на пк тоже').",
+    "evidence": "Game.client.luau:74-77 (scale = floor(fit) if fit >= 2). Window sizes are estimates (unverified in a real client).",
+    "verified": true,
+    "fix": "Use an integer scale only when it wastes less than about 12% of the limiting dimension; otherwise use the exact fractional fit, as phones already do. It is one ImageLabel with Pixelated resampling, so fractional scale cannot create gaps; pixel width varies by at most 1 physical px.",
+    "effort": "small",
+    "conflictsWithUserDecision": "Integer scale was Claude's choice, not the user's (card 2026-12-07). The user's binding rule is 'без зазоров' (no gaps), and a single-image fractional scale keeps it. Mention this when proposing."
+   },
+   {
+    "title": "Late stand: 138 lanterns turn the sky into a uniform dot grid",
+    "impact": 3,
+    "what": "Once lanterns are lit, all 6 garlands of 23 are drawn at one lit size. Late game the sky above the street becomes a wall of same-sized coloured dots that hides the hills and the roof line. It reads like the old peg board the user rejected as 'casino', and tiers cannot be told apart at about 5 px. The game card already lists this as open ('на позднем этапе небо плотно в фонарях').",
+    "evidence": "Street.luau:395-417 (drawLantern: tier only changes tint/sprite, tier 0 hidden), CONTRACT.md:275 (6 garlands x 23). Screens ui_p_stand_late.png, ui_pc_stand_late.png versus the early ui_p_stand_early.png.",
+    "verified": true,
+    "fix": "Draw 3 garlands, not 6. Each visible lantern stands for 2 indices: tint = highest tier, size grows with tier (tier 1-4 small, 5-9 medium, 10-15 large with a glow ring). Keep the lower third of the sky (y 95-125) free so houses and hills show. Specials (twin, gourmet, firework) always drawn large on top. Add a small panel 'LANTERNS: 138 · BEST: SUNSTONE' on the street frame for the summary.",
+    "effort": "medium",
+    "conflictsWithUserDecision": "Respect the approved stand_mock look (user approved 2026-12-08). This only thins the late-game density; the early street stays as approved."
+   },
+   {
+    "title": "Late hunt: per-kill '+N FRUIT NAME' text in big font buries the field",
+    "impact": 3,
+    "what": "Every kill spawns a big-font yellow label with the full fruit name ('+8 CRYSTAL GRAPE', '+1 GHOST PUMPKIN'). Together with 'x5!', 'FREEZE!' and the item banners, 4-6 large strings cover the field at once. The NEW BLADE banner runs edge to edge and overlaps them into garbage text. The labels say nothing about value, and they hide the fruits the player is aiming at.",
+    "evidence": "Hunt.luau:928 (floatText '+'..n..' '..upName, big=true), Hunt.luau:790-806 (stacks upward, no cap), Hunt.luau:3132-3141 (banner T_C2). Screens ui_pc_hunt_late.png, ui_p_hunt_late.png, ui_p_hunt_late_boss.png.",
+    "verified": true,
+    "fix": "Per-kill label: small font, fruit icon plus '+8' (no name), life 0.5 s. Show the full name only for the first kill of each fruit type per run, and for giants. Cap big floating texts at 3 at a time; drop the oldest. While a banner is showing, suppress kill labels in its band (y 80-115).",
+    "effort": "small",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "Results panel doesn't link fruit to coins; 'x0 SEEDS' is always shown; HUNT AGAIN gets equal weight",
+    "impact": 3,
+    "what": "After the first hunt the panel shows 'x10 [apple]' and a grey 'x0 SEEDS'. Nothing says what the fruit is worth or that it turns into coins at the stand. Two equal 1:1 buttons follow, with HUNT AGAIN (blue) on the left, so a new player can loop hunts without ever selling or upgrading. Funnel: 44 finished the first hunt, 40 sold juice, 37 upgraded.",
+    "evidence": "Hunt.luau:3314-3318 (seeds line always drawn, LGRAY at 0), Hunt.luau:3289-3337 (no coin value), Hunt.luau:3335-3336 (HUNT AGAIN BTN2 left, TO THE STAND right, same size). Screen ui_p_hunt_results.png.",
+    "verified": true,
+    "fix": "Add a line 'JUICE WORTH ~ [coin] 1.2K AT THE STAND' (sum of value x count). Hide the seeds line when 0. While runs <= 2 or the tutorial is active, make TO THE STAND the wide primary button (orange, full width) and HUNT AGAIN a small secondary text button underneath.",
+    "effort": "small",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "Phone hunt: paid BOSS button sits 6 px from RETURN",
+    "impact": 2,
+    "what": "On touch, the red 'BOSS [robux] 25' summon button is 20 px tall on the same row as the 20 px RETURN button, only 6 px to its left. A thumb ending the run can open a purchase prompt instead. A locked 'AUTO [robux] 299' chip also sits permanently top-right, so two Robux buttons stay on screen during play from run 2 on.",
+    "evidence": "Hunt.luau:1847-1852 (summonRect = hintRect x - 6 - w, y H-23, h 20), Hunt.luau:1741-1745 (touch RETURN rect), Hunt.luau:1796-1806 (AUTO rect). Screen ui_p_hunt_late.png.",
+    "verified": true,
+    "fix": "Move BOSS summon to the top-right column under AUTO (y 43), or at least keep a 24 px gap from RETURN. Show it only once the quota bar is 50% or more, since that is when it is tempting anyway. Give RETURN a distinct neutral colour so the two are never confused.",
+    "effort": "small",
+    "conflictsWithUserDecision": "Monetization items are a user decision (all of them stay); this only moves the button."
+   },
+   {
+    "title": "Skin store shows skins at 1x in a 44 px box",
+    "impact": 2,
+    "what": "In STORE > SKINS the product being sold (the samurai skin) is drawn at about 20 px in a large empty tile. Ninja, Knight and Cat are hard to tell apart on a phone, and the Three Blades art is not shown off.",
+    "evidence": "Store.luau:694-699 (box 44 px high, scale = floor(min(40/w, 40/h)) gives 1 for the ~24 px preview). Screen ui_p_store_skins.png.",
+    "verified": true,
+    "fix": "Grow the preview box to 52-56 px and draw the raw 20x22 samurai frame at scale 2. Animate it with the run1/run2 frames at about 4 fps on hover or focus. Keep the name and price rows as they are.",
+    "effort": "small",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "Tutorial draft: title overlaps subtitle, cards cover the HUD, tag looks like a button",
+    "impact": 1,
+    "what": "'CHOOSE ONE' (scale 2, about 20 px with outline) starts 28 px above the cards, and 'A BONUS FOR THIS HUNT' starts 11 px above, so they overlap by about 3 px. On phone the cards cover the stamina bar. The 'WHOLE RUN' / '20 SEC' tag is drawn as a dark raised panel that looks like a second button inside each card.",
+    "evidence": "Hunt.luau:3244-3245, Hunt.luau:3266-3269 (tag panel). Screen ui_p_hunt_draft.png.",
+    "verified": true,
+    "fix": "Move the title to CARD_Y - 34 (or the subtitle to CARD_Y - 9 with smaller cards). Draw the tag as plain coloured text with a small clock or infinity icon and no panel.",
+    "effort": "small",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "Some late fields: fruit and decoration share a palette",
+    "impact": 1,
+    "what": "On Crystal Cave the decorative crystals (cyan, pink, violet) are the same shapes and colours as the Crystal Grape fruit. On Star Sea the yellow star sparkles echo the starfruit. Targets are harder to spot at a glance on phones.",
+    "evidence": "ui_map15.png, ui_map6.png (rendered with tools/shot.py). Deco kinds are in Art.luau (not inspected line by line, so this is partly unverified).",
+    "verified": false,
+    "fix": "Desaturate deco 40% toward the ground colour, keep it under 50% of fruit size, and never use a fruit's main hue for that map's deco.",
+    "effort": "small",
+    "conflictsWithUserDecision": ""
+   }
+  ],
+  "remove": [
+   "The grey 'x0 SEEDS' line in hunt results when seeds == 0 (Hunt.luau:3315-3318)",
+   "The constant STORE glint sweep and NIGHT SHIFT+ pulsing (keep the buttons, drop the motion)",
+   "Quest tier pips (3 px dots after quest names, up to 21 per row) and the duplicate '%' column, which repeats the progress bar (Quests.luau:340-345)",
+   "Big-font full-name kill labels for every fruit in the hunt (Hunt.luau:928)",
+   "The decorative gear on the juice machine side, which looks like a second settings button (same icon as the top-right gear)"
+  ],
+  "keep": [
+   "One-buffer pixel style: same outline colour, panel and button look on every screen; it holds up on phone and PC",
+   "Early stand scene: street, customers, samurai throwing, coin pops; reads clearly and charmingly at phone scale",
+   "Tutorial format: one line, blinking arrow and frame around the target (stand steps, stamina arrow)",
+   "CHOOSE CONTROLS first-launch screen and SETTINGS: big cards, clear icons",
+   "Gamepad focus brackets and button glyph badges (X / Y / LB / RB) on the stand",
+   "Rebirth panel layout: NOW vs NEXT multipliers, RESETS vs KEEPS columns, goal row",
+   "Daily reward strip with day cards and a big CLAIM button",
+   "Safe-zone handling on phones: coins, stamina bar and tree tooltip stay clear of Roblox buttons"
+  ],
+  "bugs": [
+   "Font.luau:146 - suffix 'Sx' renders as 'S' + multiplier glyph x (Font.luau:43), so 2.91e21 coins show as '2.915x'; 'Qi' shows as 'QI', 'No' as 'NO'",
+   "Hunt.luau:1598 - continue-offer hook says 'BOSS AT 100%!' when the boss has full HP (reads as progress)",
+   "Hunt.luau:3244-3245 - tutorial draft title 'CHOOSE ONE' (scale 2) overlaps the subtitle 'A BONUS FOR THIS HUNT' by ~3 px",
+   "Hunt.luau:3321 - 'BOSS REWARD $' uses a dollar sign instead of the coin sprite used everywhere else",
+   "Hunt.luau:2103 - Robux continue offer opens on the tutorial hunt although the tutorial hides all other Robux UI (Hunt.luau:1836, Shop.luau:2637)"
+  ],
+  "quickWins": [
+   "Fix Font.num suffixes (K M B T Q AA AB... or E-notation, suffix in gold): one function, fixes every late-game number",
+   "Add an affordable badge plus green colour to the UPGRADES button (reuse Overlay.iconButton badge logic)",
+   "Skip openOffer when self.tut; change the hook copy to 'BOSS: N% HP LEFT' only when under 50%",
+   "Game.client layout(): fall back to fractional fit when the integer scale wastes more than ~12%",
+   "Results: add a 'JUICE WORTH ~ coin X' line, hide x0 SEEDS, make TO THE STAND primary for runs <= 2",
+   "Per-kill hunt labels: small '+N' with fruit icon, full name only for the first kill of each type",
+   "Skin store previews at scale 2",
+   "Move the paid BOSS button away from RETURN on phones"
+  ]
+ },
+ {
+  "lens": "loop",
+  "score": 5,
+  "summary": "I simulated the real Hunt and Shop scenes from a fresh save with a scripted cursor player at 250-380 px/s, using two upgrade buyers, cheapest-first and a curated list. The driver is C:/Users/user/AppData/Local/Temp/claude/s/762864750961/scratchpad/eval_loop/loop_progress.luau and its variants. The slicing, juice and stand all look and work fine, but the pacing is upside down. The first 5 hunts are 14-22 s runs that only show apples, with no cards and no boss. The first boss appears at hunt 9-10 and dies at hunt 13-17, 8.5-11.5 minutes in. The live data matches: only 5 of 37 players reached 5 hunts. After map 2 it flips the other way. Second Wind can trigger on every fruit a slash hits, so stamina refills faster than it drains and runs never end. In the sim, maps 3-22 each fell on the first visit, and the whole game took about 109 simulated minutes with no rebirth. The stand needs no input at all and is just something to watch. Free players have nothing waiting for them tomorrow: no offline income, quests are lifetime milestones only, and daily coins fall to around 1% of one hunt by mid-game. A Robux continue screen also appears after every run, the tutorial's first hunt included, before the results are shown.",
+  "findings": [
+   {
+    "title": "First boss comes far too late, and quota and boss HP reset every run",
+    "impact": 5,
+    "what": "Map 1 asks for 500 coins of fruit in ONE run before the boss shows up. The boss has 160 HP against a starting damage of 1 and drains stamina 1.5x faster. Quota progress and boss HP start over on every hunt. In the sim the quota bar sat at 11-31% for hunts 1-4 and only reached 100% on hunt 9-10. Each boss attempt then failed 3-5 times: the boss was left at 80%, 66%, 55%, 15%, and each time the player had to fill the whole quota again. Players never see progress carry over, and the funnel drops off right there: 37 started a second hunt, only 5 played five.",
+    "evidence": "Config.luau:74 (meadow quota=500, bossHp=160); Config.luau:233-237 (damage 1, cooldown 0.6, maxStamina 12); Hunt.luau:298-301 (progress=0, bossSpawned=false on every enter); Hunt.luau:2538 (drain x1.5 while the boss is out). Sim (loop_va/vb/vc): boss first seen at hunt 9-10; killed at hunt 13 (8.5 min), 15 (10.0 min) or 17 (11.5 min, cursor 250 px/s).",
+    "verified": true,
+    "fix": "Map 1: quota about 150, bossHp about 50, so the boss appears in hunt 2-3 and can die in hunt 3-4. Keep the quota filled across runs once it is reached, and keep the boss HP, so the next hunt opens with 'BIG APPLE AT 15%'. Re-run balance22 for maps 2+ after the change.",
+    "effort": "small",
+    "conflictsWithUserDecision": "The user did not set these numbers. Claude chose 'quota in one run'. Saving boss HP between runs makes the Robux 'BOSS AT x%' continue hook (Hunt.luau:1595) weaker; the user ordered that product ('сделай все пункты')."
+   },
+   {
+    "title": "Stamina on hit triggers once per fruit hit, so runs stop ending from map 2-3 on",
+    "impact": 5,
+    "what": "Second Wind rolls inside Hunt:hit, which runs once for every fruit a slash, chain, bolt, bomb or shadow twin touches. Deep Recovery makes each trigger give +4 stamina. At 5-9 hits/s with an 18% chance that comes to 3.6-6.5 stamina/s. The heaviest drain is 2.8/s, or 4.2/s with the boss out. In the cheapest-first sim, from hunt 21 (map 2 boss, 18.6 min) every hunt hit the 240 s cap with stamina almost full (33.9/36 ... 145/146). Maps 3-22 each fell on the first visit, and all 22 maps were done in about 109 min with no rebirth. The rule 'the run ends at 0' and all late-game balance stop mattering.",
+    "evidence": "Hunt.luau:841-845 (staminaOnHit roll per hit entity, gain = 1 + staminaOnHitAmount); Config.luau:272-273 (Second Wind 6 x 3%); Config.luau:450-451 (Deep Recovery +1 per level, max 3, cost 8k/24k/72k, affordable right after the 60k map 2 boss reward, Config.luau:82). Sim loop_late2: rows 21-41 all 240 s, stEnd near max, soh=0.18+3.",
+    "verified": true,
+    "fix": "Allow at most one stamina trigger per swing: roll in Hunt:slash, not in Hunt:hit. Or cap stamina regen at about 60% of the current drain. Cut Deep Recovery to +0.5 per level. Then re-run tools/shots/balance22.luau with stamina turned on.",
+    "effort": "small",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "Hunts 1-5 offer nothing new: apples only, no cards, slow two-hit kills",
+    "impact": 5,
+    "what": "On map 1 every fruit except apples sits behind a tree node, so the first hunts show a field of red apples only. The XP bar and the 1-of-3 card draft, the genre's main run mechanic, do nothing until Power Star (400 coins, after Sharp Edge and Quick Hands). The sim bought it at hunt 12. At damage 1 against apple HP 2 with a 0.6 s cooldown, each apple takes 2 swings, about 1.2 s. The first hunt yielded 12-16 apples in 14.5 s. Ad tests showed busy, colorful fruit worked best, yet the game opens with one red fruit.",
+    "evidence": "Config.luau:756 (map 1 pool gated by unlock nodes); Config.luau:76 (pool apple..melon); Config.luau:274-275 (Power Star cost 400, parent spd); Hunt.luau:1010 (addXp returns when powerStar <= 0); Hunt.luau:2917 (XP HUD only if powerStar > 0). Shot tools/out/shots/loop_first_hunt_mid.png and loop_first_hunt_results.png (x12 apples).",
+    "verified": true,
+    "fix": "Open cherries and grapes from the start; the unlock nodes can just raise their weights. Give Power Star for free, on the root or after hunt 1, so the first draft comes in hunt 2. Make apples die in one hit in the first hunt (apple hp 1, or base damage 2). Script hunts 1-5 so each brings something new: hunt 2 cherries and cards, hunt 3 shuriken, hunt 3-4 boss.",
+    "effort": "small",
+    "conflictsWithUserDecision": "The Robux pass 'star' (Premium.luau:156) grants powerStar plus startDraft. If Power Star becomes free, the pass is left with only startDraft; the user asked for all passes."
+   },
+   {
+    "title": "Robux 'ONE MORE TRY' screen after every run, the tutorial's first hunt included",
+    "impact": 4,
+    "what": "Whenever stamina hits 0, the game waits 1 s in slow motion and then opens a +5 STAMINA (19 R$) offer with a 6 s countdown, up to 3 times per run. Nothing checks for the tutorial, run count or relevance, so a brand-new player sees it 14.5 s into their first hunt, before the results. 'First Hunt Finished' (funnel step 6, 20% churn) is logged in commit(), and commit() runs only after this offer. So part of that churn is likely people leaving at the paywall screen (an inference I could not verify). The tutorial already hides STORE and boosts for the same reason.",
+    "evidence": "Hunt.luau:2099-2105 (over -> openOffer if continues < MAX_CONTINUES, no tut check); Hunt.luau:46-49 (OFFER_TIME 6, MAX_CONTINUES 3); Hunt.luau:1659-1667 (huntEnd1 logged in commit); Hunt.luau:1693 (commit in openResults). Shot tools/out/shots/loop_first_hunt_offer.png (first hunt, tut=1).",
+    "verified": true,
+    "fix": "Show the offer only when Hunt:offerHook() is not nil (boss out, boss on its way, or quota at 50% or more), and never while Tutorial is active or while runs < 3. Otherwise go straight to results.",
+    "effort": "small",
+    "conflictsWithUserDecision": "Matches the user-approved tutorial plan (store items hidden during the tutorial). The product itself stays; the user ordered it."
+   },
+   {
+    "title": "Pacing curve is inverted: map 1 is the slowest, then maps fall in one hunt each",
+    "impact": 4,
+    "what": "Simulated time per map: map 1 8.5-11.5 min (13-17 hunts), map 2 4.4-9 min (5-7 hunts), and maps 3-22 about 4.5 min each, one hunt per map. The jump comes from boss rewards: map 2 pays 60,000 while a map 1 hunt earns about 1,000. Infinite runs then finish the job. Rebirth unlocks at the map 4 boss, about 25-28 min in. Its multipliers grow linearly (+100% coins, +50% damage), but rebirth keeps blades, so a cleared Infinity Edge (x256 damage) makes every replay trivial. The user asked for lots of content and long boss fights, but in practice the content burns out in about 2 hours.",
+    "evidence": "Config.luau:74,82 (rewards 2000 -> 60000); Config.luau:875-903 (rebirthNeed 4+2n, mults linear, doRebirth keeps blades); Config.luau:668 (Infinity Edge mult 256); Config.luau:720-724 (blade applied regardless of rebirth). Sim loop_late2 summary: map 3 at 23.1 min ... map 22 at 108.8 min.",
+    "verified": true,
+    "fix": "Fix the stamina loop first, then re-tune with a stamina-limited sim. Aim for about 3-4 min per early map that grows to 15-30 min by maps 9-22, with rebirth around map 6-8 at 60-90 min. Scale blade multipliers down after a rebirth (or weight them by rebirth count) so replays are not one-shots.",
+    "effort": "medium",
+    "conflictsWithUserDecision": "User: 'добавь возможность перерождения с множителем золота и урона' (only multipliers were asked for). The list of what rebirth keeps, blades included, was Claude's choice, so changing it does not go against the user."
+   },
+   {
+    "title": "No reason to come back tomorrow for free players",
+    "impact": 4,
+    "what": "Free players get no offline income: away juicing runs only when entering from a hunt, or with the NIGHT SHIFT+ pass, and it only processes stock that was already there. All 45 quests are lifetime milestones; there are no daily or rotating tasks. Daily coins come from map.reward x 0.05-0.5, not from what the player earns, so by map 6 day 1 pays 9e6 coins against 2e9-8e9 for a single 40-50 s hunt (about 0.1-4%). Only the 1-6 seeds still matter.",
+    "evidence": "Shop.luau:435-462 (away = params.fromHunt or idleMult > 1); Premium.luau:151 (nightshift pass -> idleMult 2); Config.luau:812-822 (dailyReward by map.reward); Config.luau:830-851 (milestone quests only); Config.luau:798-803 (coinPack already scales with earned). Sim loop_va rows 24-27.",
+    "verified": true,
+    "fix": "(1) Daily coins = coinPack(data) x coinK, the same scaling quests already use. (2) Three daily quests ('slice 300 cherries', 'beat a boss', 'get 3 cards') that pay seeds. (3) A free offline orchard: fruit piles up in the hopper for up to 2-4 h; NIGHT SHIFT+ doubles it and makes it 12 h. (4) Show a 'tomorrow: day N reward' teaser on the stand.",
+    "effort": "medium",
+    "conflictsWithUserDecision": "Free offline income makes the NIGHT SHIFT+ pass, ordered by the user, less exclusive. Keep the pass as x2 and longer, so it stays a paid upgrade."
+   },
+   {
+    "title": "The stand needs no input at all, and leaving early costs money",
+    "impact": 3,
+    "what": "The machine, the throws and the customers all run by themselves; the player never touches the street. Stand visits took 2.5-7 s early and 12-30 s late in the sim. Leaving the stand pays bottles still on the counter or in the air only their plain value: no customer multiplier (about x1.48 on average) and no lantern tips. So the best move is to sit and watch. It is the 'idle filler' the user moved away from when the pachinko was replaced.",
+    "evidence": "Shop.luau:1101-1245 (updateStand, no input handling); Shop.luau:494-509 (exit pays b.value x coinMult only); Shop.luau:1049-1050 (base pay uses binMult); CONTRACT.md 'Juice stand' (economy parity x1.48 + tips). Sim stand_s column.",
+    "verified": true,
+    "fix": "Add one light action, for example tapping a waiting customer for an instant throw plus a 'FAST SERVICE' combo tip, or a rare VIP customer you tap for x5. On exit, sell the rest at full price, or offer one 'TAKE ALL' tap.",
+    "effort": "medium",
+    "conflictsWithUserDecision": "Approved mock tools/shots/stand_mock.luau and the stand flow ('characters who buy them ... throw right at them') are user decisions. Adding taps keeps that look and flow; only the payout rule on exit changes."
+   },
+   {
+    "title": "Boss fights have no mechanics: a slow HP sponge",
+    "impact": 3,
+    "what": "The big fruit is a 3x-sized fruit that drifts at 12 px/s with a big HP bar and drains stamina 1.5x faster. It has no pattern, no phases and nothing to dodge or learn. With infinite runs late game it just melts; early on, losing to it means starting over from quota 0. The boss is the main goal of each map but plays like a big apple.",
+    "evidence": "Hunt.luau:640-665 (spawnBoss: hp, spd 12, nothing else); Hunt.luau:2256-2270 (boss movement only); Hunt.luau:2538 (x1.5 drain).",
+    "verified": true,
+    "fix": "Give each boss a readable two-beat pattern: every 5 s it rolls and splashes juice rings to sidestep, and at 66% and 33% it bursts into small fruits that refill stamina when sliced. Keep it fruit-themed, no enemies.",
+    "effort": "medium",
+    "conflictsWithUserDecision": "The user said no enemies ('врагов не добавлять'). These are boss behaviours, not enemies; keep them away from attacking-monster designs."
+   },
+   {
+    "title": "Cards are uniform random with small or useless effects",
+    "impact": 2,
+    "what": "The 3 cards are drawn uniformly from 20, with no weighting by context or rarity. Most are small passive bumps (+6-10%) that barely register in a 20-40 s run. BOSS HUNTER and EXECUTIONER show up when no boss is near, and GOLDEN SEED before seeds are unlocked.",
+    "evidence": "Hunt.luau:1412-1424 (dealCards uniform shuffle); Config.luau:617-639 (card values).",
+    "verified": true,
+    "fix": "Weight by context (boss cards once the quota passes 70%), add a rare tier with big effects (x2 slash area for the run, +50% stamina), and roughly double the early magnitudes.",
+    "effort": "small",
+    "conflictsWithUserDecision": ""
+   }
+  ],
+  "remove": [
+   "The ONE MORE TRY offer in the tutorial hunt and in runs where offerHook() is nil (Hunt.luau:2103)",
+   "Quota progress resetting every run once the boss has been reached at least once (Hunt.luau:298-301)",
+   "Stamina-on-hit rolling per fruit hit (Hunt.luau:841)",
+   "Gating cherries and grapes behind nodes on map 1 (Config.luau:756)"
+  ],
+  "keep": [
+   "Hover auto-slash in the cursor scheme: easy to pick up on phone and PC (Hunt.luau:2369-2379)",
+   "Juice-stand presentation and customer flow (approved by the user)",
+   "HUNT AGAIN / TO THE STAND choice on the results panel",
+   "Blade drop on the first boss win plus the NEW BLADE banner, a strong reward moment",
+   "Per-event 8-bit SFX with per-frame dedup (Hunt.luau:703-719)",
+   "Context text on the continue offer ('BOSS AT 15%!'), when it is relevant",
+   "REBIRTH READY offer and rebirth funnel step"
+  ],
+  "bugs": [
+   "Hunt.luau:841 - staminaOnHit rolls per fruit hit (AoE, chain, bolts, twins), so stamina refills faster than it drains and runs never end from map 2-3 on (sim: 240 s capped runs with stamina near max, maps 3-22 one hunt each)",
+   "Hunt.luau:2103 - ONE MORE TRY Robux offer opens after the tutorial's first hunt (no Tutorial/runs check), delaying results by up to 7 s",
+   "Hunt.luau:1667 - the 'First Hunt Finished' funnel step is logged only after the Robux offer, so the step-6 drop mixes in-hunt quits with offer-screen quits (measurement issue)"
+  ],
+  "quickWins": [
+   "Skip the continue offer while Tutorial is active, while runs < 3, or when offerHook() is nil (Hunt.luau:2103)",
+   "Map 1: quota 500 -> ~150, bossHp 160 -> ~50 (Config.luau:74)",
+   "Roll stamina-on-hit once per swing in Hunt:slash instead of Hunt:hit",
+   "Open cherries and grapes on map 1 from the start; make apples die in one hit in the first hunt",
+   "Make Power Star free (root) so cards appear in hunt 2",
+   "Daily coins = Config.coinPack(data) x coinK instead of map.reward (Config.luau:817-822)",
+   "Keep the quota filled once it is reached: the next run starts with the boss at its leftover HP"
+  ]
+ },
+ {
+  "lens": "first5: a brand-new player's first 5-10 minutes on PC and phone (menu, controls, tutorial, first hunt, stand, first upgrade, first boss)",
+  "score": 4,
+  "summary": "The parts outside the hunt work well. The controls picker is a single screen, the stand pays its first coin about 1.4 s after you arrive, and the first upgrade can be bought right away (a first hunt earns 70-128 coins and Sharp Edge costs 12). That matches the small 7.5-9% drops at funnel steps 7 and 8. The hunt itself is the problem. On map 1 stamina is just a 12-second timer (map 1 has sliceCost 0). With damage 1 against an apple's 2 HP, the first hunt lasts 13.5 s and kills 12-14 apples, which fills the boss bar to 10%. The run then ends on a Robux '+5 STAMINA' popup, even in the tutorial hunt. I simulated a player who never misses (custom driver in the scratch folder). Hunts 2-5 last 15-22 s each and still have only apples, no cards and no items. The boss first appears on hunt 9-10 (about 7 min). It escapes 3-7 times with 31-89% HP left, because the quota restarts every hunt and the boss arrives with 2-14 s of stamina left while drain runs 1.5x. It finally dies on hunt 13-17, about 10.5-14 min in. Real players will be slower. This fits the funnel: 37 players start hunt 2, only 5 reach five hunts, and only 5 beat the boss. On phones the finger covers the reticle, and the RETURN button sits on the field, where one tap ends the hunt.",
+  "findings": [
+   {
+    "title": "The first boss is out of reach: the quota restarts every hunt and the boss shows up with almost no stamina left",
+    "impact": 5,
+    "what": "Map 1 needs 500 quota in one hunt (125 apples). The bar restarts at 0 every hunt. When the quota is full, the boss appears after 1.6 s, and stamina then drains 1.5x faster. In the sim the bar first filled on hunt 9-10. The boss then spawned 15-24 s into a 25-28 s run, with 2.3-13.9 stamina left. It escaped on 3 runs (cheap-node buyer) and on 7 runs (focused buyer), each time with 31-89% HP left. It died on hunt 13 (about 10.5 min) and on hunt 17 (about 14.1 min). Every escape also ends on the Robux popup 'BOSS AT 61%!'. Players read this as a paywall.",
+    "evidence": "Config.luau:74 (meadow quota 500, bossHp 160, drain 1.0); Hunt.luau:298 (self.progress = 0 in enter); Hunt.luau:931-938 (quota -> bossDelay 1.6); Hunt.luau:2538 (drain x1.5 while the boss is up); Hunt.luau:1595-1606 (offerHook BOSS AT x%). Sim first5_boss.luau: boss spawn at 23.1s with 2.3/24 stamina, 89% HP left ... spawn at 15.5s with 13.9/28, killed on hunt 17. Funnel: 37 start hunt 2, 5 beat the boss.",
+    "verified": true,
+    "fix": "Keep quota progress between hunts on a map until its boss is beaten, or at least on map 1. On top of that, give the first boss a gentler fight: refill stamina (or +10 s) when the boss spawns, and no 1.5x drain until the first boss is beaten. As an alternative or in addition, lower map 1 quota to about 250 and bossHp to about 100. Goal: boss on hunt 3-5, beaten by about minute 4-5.",
+    "effort": "small",
+    "conflictsWithUserDecision": "Partly. CONTRACT 'Maps 9-22' line 241 says 'quota in one run', but that is Claude's balance choice from 2026-12-08, not the user's. The user only asked that late-game bosses not take forever. No user decision covers the map 1 quota."
+   },
+   {
+    "title": "Hunts 2-5 add nothing new, and most players quit there (37 -> 5)",
+    "impact": 5,
+    "what": "Map 1 is apples only until the player buys Cherry Grove (60 coins, behind Orchard), and the tutorial never points to it. The genre's hooks are all locked. Cards need Power Star (400 coins, behind Quick Hands). The XP bar is hidden until then because addXp returns early. Items need Shuriken (120). Seeds need Golden Seeds (4000). In the sim, hunts 2-4 are 15-20 s of the same apples. Each purchase adds +1 damage or +2 s of stamina, and the bar sits at 22-31%. The sim reaches hunt 5 after about 2.9 min, and that is where the funnel collapses (Five Hunts Played: 5 of 37).",
+    "evidence": "Config.luau:292-300 (cherry/grapes/... unlock nodes); Config.luau:723-737 fruitWeights (gates only on map 1); Config.luau:274 (star cost 400, parent spd); Hunt.luau:1010 (addXp returns if powerStar <= 0); Hunt.luau:2913 (XP bar drawn only with powerStar); Shop.luau:2373-2389 tutNode (Sharp Edge, then the cheapest node). Sim: cherries first appear on hunt 4-5, seeds = 0 in all 17 hunts.",
+    "verified": true,
+    "fix": "Make something new happen in each early hunt. Hunt 1 is free: a guaranteed Power Star at about 40 XP, then a 1-of-3 card draft (the draft subtitle already exists). Hunt 2: cherries in the pool from the start, or the tutorial's second arrow points to Cherry Grove. Hunt 3: one free shuriken item drop. Show an 'UNLOCKS NEXT' line on the results screen.",
+    "effort": "medium",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "The first hunt is a 13.5-second timer, and each apple takes two slashes",
+    "impact": 4,
+    "what": "maxStamina is 12 and map 1 drains 1/s with sliceCost 0, so stamina is purely time. The first hunt is 0.45 s drop + 1 s grace + 12 s = 13.5 s of play whatever the player does. Base damage is 1 and an apple has 2 HP, so the first slash on every apple looks like a miss (a small '1'). The sim got 22 swings and 12-14 apples, and the boss bar reached 10-11%. This is the likely main cause of the 20% drop between 'First Fruit Sliced' and 'First Hunt Finished'.",
+    "evidence": "Config.luau:234-237 (damage 1, cooldown 0.6, maxStamina 12); Config.luau:8 (apple hp 2); Config.luau:75 (drain 1.0, sliceCost 0); Hunt.luau:296 (grace 1); Hunt.luau:2533-2540 (drain only by time). Sim HUNT 1: play 13.5s, kills 14 (12 with another seed), swings 22, quota 11%. Shot first5_pc_hunt1_tip3.png: '1.5/12' with the bar barely moved.",
+    "verified": true,
+    "fix": "Make the first 1-3 hunts longer and punchier. For example, a tutorial hunt with 25-30 s of stamina (or ARMOR for the first 10 s), and apple hp 1 (or base damage 2) so every slash pops a fruit. Keep 'stamina = time' if you want, but call it TIME, or make slashes cost it so the word means something.",
+    "effort": "small",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "Every hunt ends on a Robux popup, including the tutorial hunt, at about second 14",
+    "impact": 4,
+    "what": "After 1 s of 'OUT OF STAMINA', ONE MORE TRY opens with the biggest, brightest button on screen ('+5 STAMINA 19 R$'). It runs a 6 s countdown and shows up to 3 times per hunt. It is not hidden in the tutorial, although AUTO and SUMMON are. It also opens when offerHook() has nothing to say. If a player presses buy and then closes the Roblox prompt, the countdown stops for up to 15 s (OFFER_WAIT_MAX) and the game looks frozen. The 'First Hunt Finished' step is only logged when the results open, after this popup. So some of the 20% at that step are players leaving during the popup. In the sim's 13-17 hunts to the first boss, that adds up to 80-100 s of popups.",
+    "evidence": "Hunt.luau:2100-2104 (if continues < MAX_CONTINUES then openOffer, no self.tut check); Hunt.luau:46-48 (OFFER_TIME 6, OFFER_WAIT_MAX 15, MAX_CONTINUES 3); Hunt.luau:1637-1641 (countdown paused while waiting); Hunt.luau:1832-1836 (AUTO/SUMMON hidden in tutorial); Hunt.luau:1659-1668 + 1697 (huntEnd1 logged in commit from openResults); Game.client.luau:349-371 (prompt result not tracked). Shot first5_offer_h1.png.",
+    "verified": true,
+    "fix": "Only open the offer when it has a reason: not self.tut, runs >= 3, and offerHook() ~= nil (boss on the field, or quota >= 50%). Otherwise go straight to the results. Track PromptProductPurchaseFinished to clear the wait as soon as the prompt closes. Log the first-hunt-finished step at outOfStamina, not at results.",
+    "effort": "small",
+    "conflictsWithUserDecision": "None. The user asked for the run extension to exist ('сделай все пункты'). When it is shown was Claude's choice, so limiting it keeps the item."
+   },
+   {
+    "title": "Tutorial hunt tips are crammed in and promise something that is 8 hunts away",
+    "impact": 3,
+    "what": "Three tip panels cover the field during a 12.5 s run: move at 0-5 s, stamina at 5-10 s, quota at 10-15 s. The quota tip ('FILL THE BAR TO CALL A BIG FRUIT') appears 2 s before the run ends, when the bar is at 10%, and the bar cannot actually fill for about 8 more hunts. The draft subtitle 'A BONUS FOR THIS HUNT' can never show for a real player, because there is no Power Star in hunt 1 (only the test driver forces openDraft).",
+    "evidence": "Hunt.luau:3224-3238 (tip timings 5/10/15 s); Hunt.luau:3245 (draft subtitle under self.tut); Hunt.luau:1010 (no XP without powerStar); tools/shots/tutorial.luau calls sc:openDraft() by hand. Shots first5_pc_hunt1_tip1..3.png, first5_phone_hunt_tip1/2.png.",
+    "verified": true,
+    "fix": "Spread the tips over the first 2-3 hunts: hunt 1 move + stamina, hunt 2 the quota bar (after the fix above, which makes it reachable), and the card draft whenever the first star appears. Word the quota tip so it is honest ('FILL IT TO CALL THE BIG FRUIT', with the progress kept). After each upgrade, show in the next hunt what changed ('+1 DAMAGE: APPLES POP IN ONE HIT').",
+    "effort": "small",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "Phone finger mode: the finger hides the reticle, and a tap on the RETURN button inside the field ends the hunt",
+    "impact": 3,
+    "what": "In the default touch scheme (cursor) the slash lands exactly under the finger (ax = mx). The finger covers the reticle, the fruit and the samurai chasing it. The touch RETURN button is at y 247-267, which overlaps the bottom 9 px of the arena (it ends at y 256). One fresh tap there ends the hunt with no confirm, and fruit drifts into that corner. On a phone the hunt is the only scene where this matters.",
+    "evidence": "Hunt.luau:2362-2365 (ax, ay = mx, my in cursor); Hunt.luau:1741-1745 (touch hintRect W-4-w, H-23, 20 px tall); Art.luau:182 (ARENA y 24 + h 232 = 256); Hunt.luau:2088-2090 (tap -> openResults at once); Config.luau:807-808 (touch default = cursor). Shot first5_phone_hunt_tip1.png.",
+    "verified": true,
+    "fix": "On touch, put the aim point about 18-24 canvas px above the finger and draw a small line down to it. Move RETURN outside the arena (the bottom strip next to the map name), or make it a 0.5 s hold or a confirm. Another option is to default phones to the joystick scheme, which already auto-aims.",
+    "effort": "small",
+    "conflictsWithUserDecision": "The finger scheme must stay (user requirement 2026-12-07: 'на телефоне либо пальцем, либо джойстиком'). The offset keeps it. Changing the default to joystick is allowed, since only the choice itself was required."
+   },
+   {
+    "title": "PC WASD scheme: E is next to WASD and one press ends the hunt",
+    "impact": 2,
+    "what": "In the 'move' scheme on PC the player holds W/A/S/D. Pressing E (or gamepad B) ends the hunt the same frame, with no confirm. A slip of the finger costs the rest of the run.",
+    "evidence": "Hunt.luau:2089-2091 (input.keys[KEY_E] or input.keys[KEY_B] -> openResults).",
+    "verified": true,
+    "fix": "Hold E for 0.5 s (fill a ring on the hint), or ask for a second press within 1 s ('PRESS E AGAIN TO RETURN'). Keep the '[E] RETURN' label.",
+    "effort": "small",
+    "conflictsWithUserDecision": "The '[E] Return' hint comes from the original-layout reference in CONTRACT (visual rule). Hold-to-confirm keeps the label and the key."
+   },
+   {
+    "title": "First results screen: shows fruit counts instead of coins, and HUNT AGAIN skips the stand",
+    "impact": 2,
+    "what": "The first reward screen shows 'x14 apple' and 'x0 SEEDS', not what the haul is worth. Next to TO THE STAND there is an equal-sized HUNT AGAIN button, also offered in the tutorial. A new player who presses it skips the stand and the upgrade lesson, and their 'First Juice Sold' step is delayed or logged out of order. This possibly explains part of the 9% drop at steps 6-7 (unverified).",
+    "evidence": "Hunt.luau:3290-3300 drawResults (fruits grid, seeds line); Hunt.luau:1712-1734 (HUNT AGAIN -> goWipe Hunt). Shot first5_results_h1.png.",
+    "verified": true,
+    "fix": "In tutorial runs (data.tut < 99), show only TO THE STAND. Add a line like '= ~96 COINS AT THE STAND' (value x average customer multiplier). Hide the seeds line while seeds cannot drop yet.",
+    "effort": "small",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "Seeds, vending machine and gift badge are noise in the first session",
+    "impact": 2,
+    "what": "The hunt HUD shows 'x0' seeds from the first second, and the results show 'x0 SEEDS'. Seeds cannot drop until Golden Seeds (4000 coins, via Shuriken -> Tool Rain -> Wind Bomb), so the vending machine is dead for the whole first session (0 seeds in all 17 simulated hunts). The red '!' on the daily gift glows on the stand during the tutorial, while the popup itself is held back.",
+    "evidence": "Hunt.luau:2902-2904 (seed row always drawn); Config.luau:241 (goldenSeedChance 0) and Config.luau:354 (seeds node 4000, parent bomb); sim seeds 0 in every hunt; shots first5_phone_stand_first.png and first5_phone_stand_sell.png (gift badge).",
+    "verified": true,
+    "fix": "Hide the seed counter until the first seed ever drops. Or better, put a golden fruit in hunt 1-2 so the vending machine gets a first use. Hold the gift badge back until tut == 99, the same way the popup is.",
+    "effort": "small",
+    "conflictsWithUserDecision": ""
+   }
+  ],
+  "remove": [
+   "The ONE MORE TRY Robux popup in tutorial hunts and on runs where offerHook() returns nil (Hunt.luau:2103)",
+   "The HUNT AGAIN button on the results screen while the tutorial is active (Hunt.luau:1728)",
+   "The 'x0' seed counter in the hunt HUD and the 'x0 SEEDS' results line until the first seed ever drops",
+   "The daily gift '!' badge during the tutorial",
+   "The third hunt tip in the first hunt (quota at 10-15 s): move it to hunt 2"
+  ],
+  "keep": [
+   "The single-screen controls picker with only this device's two options and 'you can change it later'",
+   "The stand: first coin about 1.4 s after arriving, all loot sold in 2.4-7 s; funnel steps 7-8 lose only 7.5-9%",
+   "Tutorial arrow to Sharp Edge right after the first sale: the first upgrade is affordable after hunt 1 (12 coins vs 70-128 earned)",
+   "Big phone buttons (GO HUNT, RETURN, tree tiles) and the safe-area shift; the HUD is clear of Roblox's buttons in the phone shots",
+   "The 'SLICE THE BIG FRUIT / IT OPENS A NEW MAP' label on the first boss",
+   "Auto-slash when any fruit is in reach (no clicking needed): good for a first-time player"
+  ],
+  "bugs": [
+   "Hunt.luau:2100-2104 - ONE MORE TRY opens in the tutorial hunt (no self.tut check), unlike AUTO/SUMMON (Hunt.luau:1832-1836), which are hidden per the tutorial rule",
+   "Hunt.luau:1637-1641 + 47 - after a cancelled Roblox prompt the offer countdown stays paused for up to 15 s (Game.client ctx.buy does not track prompt close), so the screen looks frozen",
+   "Hunt.luau:1741-1745 + 2088 - the touch RETURN button overlaps the arena bottom (y 247-267 vs arena end 256) and one tap ends the hunt",
+   "Hunt.luau:3245 - the tutorial draft subtitle can never show for real players: no Power Star in hunt 1 (Hunt.luau:1010), only the test driver forces openDraft",
+   "Hunt.luau:1659-1668 - the onboarding step 'First Hunt Finished' is logged when the results open, after the 1 s over-state and the up-to-6 s Robux offer, so it counts popup quitters as hunt churn"
+  ],
+  "quickWins": [
+   "Skip ONE MORE TRY when self.tut or runs < 3 or offerHook() == nil (one condition at Hunt.luau:2103)",
+   "Apple hp 2 -> 1 (Config.luau:8) so every first-hunt slash pops a fruit",
+   "First 3 hunts: +10-15 s of stamina (or 10 s ARMOR at landing) via a tut/runs check in Hunt:enter",
+   "Keep self.progress on the map between hunts until its boss is beaten (store it in data, not reset at Hunt.luau:298)",
+   "No 1.5x boss drain, and +8 s of stamina when the boss spawns, until the first boss is beaten",
+   "Unlock cherry on map 1 from the start, or point the tutorial's second arrow at Cherry Grove",
+   "Guarantee one Power Star + card draft in hunt 1 or 2 even without the tree node",
+   "On touch, aim about 20 px above the finger; move RETURN off the field or require a hold",
+   "Hide HUNT AGAIN on the first results screen and show the estimated coins"
+  ]
+ },
+ {
+  "lens": "econ (economy and monetization)",
+  "score": 4,
+  "summary": "The Robux plumbing is solid: receipts are idempotent and saved, prices come from Roblox, the seed cap works, no tree nodes or maps are sold, and the tutorial hides the STORE. The economy under it has three problems that break the loop, all checked with headless sims (drivers in C:/Users/user/AppData/Local/Temp/claude/s/762864750961/scratchpad/eval_econ/). (1) Night Shift (the tree node and the 179 R$ NIGHT SHIFT+ pass) turns the whole haul into coins instantly at plain fruit value. That skips customers and lanterns, so a paid pass can cut income by 68% and the stand you approved stays empty. (2) The Better Prices seed card stacks multiplicatively with no cap: 50 buys (200 seeds, 349 R$) gave 70,000x stand income. (3) Map 1 is a long grind and then income jumps 60-100x. My bot (AUTO HUNT AI, buying the cheapest node first) needed 17 hunts and about 8.6 minutes of pure play to beat the first boss, while live data shows only 5 of 37 players reach it. Smaller issues: by map 3 the stamina refund makes hunts endless, which turns AUTO HUNT into an AFK money printer and makes the stamina tokens worthless. A Robux continue offer with a 6 s countdown closes every hunt, including the tutorial one. The coin pack promises \"10 minutes of income\" but gives about 40 s. Rebirth wipes lanterns bought with Robux. The Juice Club tile at the top of PASSES says SOON.",
+  "findings": [
+   {
+    "title": "Night Shift (node and 179 R$ pass) skips the stand and cuts income by up to 84%",
+    "impact": 5,
+    "what": "When you come back from a hunt with Night Shift, Shop:enter turns the stock into coins instantly at fruit value x moneyBonus x coinMult x idleMult. That skips the customer multipliers (about 1.48 on average), lantern tips, twin/gourmet/firework and Better Prices. The code comment says it should only juice 'stock that was there before this hunt', but Hunt:commit has already put this hunt's loot into data.stock, so the whole haul is converted. Measured on the same haul (raw value 305,500): no Night Shift with Wood lanterns = 584,613 coins; Night node = 397,150 (-32%). All Gold lanterns: 737,855 vs 397,150 (-46%). All Ruby lanterns: 2,461,521 vs node 397,150 (-84%) vs NIGHT SHIFT+ pass alone 794,300 (-68%). A pass sold as 'x2 income' lowers the income of anyone who has upgraded lanterns, which invites refunds and angry reviews. After the 3,000-coin node (bought around hunt 19 in my sim), stand time after a hunt is 0 s: customers never get bottles and the approved stand scene goes unused.",
+    "evidence": "Shop.luau:435-462 (away = params.fromHunt or idleMult>1; gain = bottleValue * coinMult * idleMult); Hunt.luau:1655-1665 commit() adds loot to data.stock, called at Hunt.luau:1693 and :1726 before goWipe Shop; Premium.luau:40 and :151; Config.luau tree 'night' cost 3000. Sim econ_night.luau / econ_night2.luau numbers above.",
+    "verified": true,
+    "fix": "Run the night conversion before the hunt loot goes into data.stock (or subtract params.loot), as the comment intends. Pay the stand rate: value x sum(KIND_W[k] * bins[k]) + TIP_HITS x average band tips, times coinMult. Or skip the instant payout and hand the bottles to the stand at a faster throw rate. The NIGHT SHIFT+ x2 then sits on top of the real stand rate.",
+    "effort": "small",
+    "conflictsWithUserDecision": "CONTRACT 'Juice stand' says 'Night shift / away income unchanged' (agent note at the rebuild, not a user request). The NIGHT SHIFT+ button itself was user-requested; keep it."
+   },
+   {
+    "title": "Better Prices seed card stacks multiplicatively with no cap: 349 R$ gives up to 70,000x income",
+    "impact": 5,
+    "what": "The vending card 'Better Prices' (4 seeds) multiplies every customer kind by 1.25, can be bought again whenever it comes up in the vendor's 3 random cards, and has no cap. Measured stand income for the same haul: 0 buys = 574k; 10 buys (40 seeds, about 100 R$ via SEED BAG) = 4.78M (8.3x); 25 buys = 153M (267x); 50 buys (200 seeds = SEED CHEST 349 R$) = 40.3B (70,000x, bin1 multiplier 210,195). By comparison the x2 COINS pass costs 249 R$ for x2. Seeds are the most powerful Robux item by orders of magnitude. Free players break the curve too: my sim collected 474 seeds in about 56 minutes.",
+    "evidence": "Config.luau Vending {id='mult', seeds=4, 'All customers pay +25%'}; Shop.luau:1399-1401 buyCard: changeBin(k, bins[k]*1.25); Shop.luau:1287-1292 changeBin has no cap; Shop.luau:1379-1386 cards reroll after every purchase; Premium.luau:22-24 seed packs. Sim econ_vend.luau.",
+    "verified": true,
+    "fix": "Make it additive (stand multiplier = 1 + 0.25 x buys), or raise the price each time (seeds = 4 x 1.6^n) with a cap of about 10-15. Keep the stand cards valuable without letting seeds compound exponentially.",
+    "effort": "small",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "Map 1 is the slowest part of the game, then income jumps 60-100x",
+    "impact": 5,
+    "what": "Fresh-save sim (AUTO HUNT AI, buys the cheapest open node after every hunt): hunts 1-10 earn 66, 88, 164, 217, 422, 448, 542, 431, 477, 696 coins. The quota (500) is first reached on hunt 11, but the boss (160 HP at damage 9-11, 0.6 s swings) is only killed on hunt 17, after about 517 s of pure play (menus not counted). The 2,000 boss reward is more than everything earned before it. The first map-2 hunt then pays 61k (41 nodes bought in one go), and map-2 hunts settle at 60-86k. Live data fits a wall here: 37 players reached a second hunt, only 5 beat the first boss and 5 played five hunts. So the hardest stretch sits exactly where new players decide whether to stay, and the stretch after it is trivially easy.",
+    "evidence": "Config.luau Maps[1] quota 500, bossHp 160, reward 2000; Maps[2] reward 60000, pool banana..kiwi (120-2000 coins vs apple 4); Config.Base maxStamina 12, attackCooldown 0.6; tree dmg cost 12 growth 1.55, stam 20/1.6. Sim econ_progress.luau output RUN 1-24.",
+    "verified": true,
+    "fix": "Make map 1 about 3x faster: bossHp 160 -> about 60-70, apple value 4 -> 6 (or Deep Breath +3 per level), so the first boss falls by hunt 4-6. Cut the map 2 cliff: map 1 reward about 600, map 2 reward about 25k, or cheaper map-2 fruit for the first map-2 hunts.",
+    "effort": "small",
+    "conflictsWithUserDecision": "User rule from 2026-12-08 (late game): 'quota ~80-140 kills of the map's average fruit, boss ~20-30 s'. Map 1 = 125 apples today. Lowering bossHp/raising apple value keeps the kill rule; lowering the quota itself would break it."
+   },
+   {
+    "title": "Robux 'ONE MORE TRY' popup with a 6 s countdown ends every hunt, even the tutorial one",
+    "impact": 4,
+    "what": "When stamina runs out, the hunt opens 'OUT OF STAMINA / +5 STAMINA [R$19] / NO THANKS' with a 6 s countdown bar, up to 3 times per hunt. It is not gated by the tutorial: AUTO and SUMMON are hidden in the first hunt, but this offer is not. A brand-new player's first hunt ends on a Robux upsell (screenshot econ_tut_offer.png). 'First Hunt Finished' is logged only after this screen, and that step loses 20% of players (55 -> 44); the offer is a likely contributor (cause unverified). On gamepad (move scheme) the cursor jumps onto the green buy button. The popup also shows when there is nothing worth continuing for ('KEEP HUNTING?').",
+    "evidence": "Hunt.luau:2100-2104 (continues < MAX_CONTINUES -> openOffer, no self.tut check); Hunt.luau:1832-1837 tutorial gates only autoShown/canSummon; Hunt.luau:46 OFFER_TIME = 6, :48 MAX_CONTINUES = 3; Hunt.luau:1505-1511 warpCursor; Hunt.luau:1693 commit() inside openResults. Screenshot tools/out/shots/econ_tut_offer.png.",
+    "verified": true,
+    "fix": "Show the offer only when not self.tut, data.runs >= 3 and offerHook() ~= nil (boss alive, or quota >= 70%). Drop the countdown: let NO THANKS or a tap close it, or show results first with a small '+5 STAMINA' chip. Do not move the pad focus onto the buy button.",
+    "effort": "small",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "Hunts never end by map 3: AUTO HUNT becomes AFK income and stamina tokens become worthless",
+    "impact": 4,
+    "what": "In the progression sim, from about 20 minutes in (map 3), hunts hit my 240-600 s cap with stamina still full: 34.9/36 and 35.8/36, staminaOnHit 0.24, Deep Recovery 2-3 per proc. With the 299 R$ AUTO HUNT pass the game runs itself forever and keeps feeding the leaderboard. The 19 R$ +5 stamina and 10 R$ START ARMOR products give nothing to these players, and the hunt -> stand -> upgrade loop stops pulling people back to the stand.",
+    "evidence": "Config.luau tree onhit (per 0.03, max 6, cost 350), windamt (staminaOnHitAmount +1, max 3, cost 8000), endure; Cards 'wind' +6%; Blades sakura +6%/spore +5%/void +10%. Sim econ_cap2.luau: 'CAP stamina 34.9/36 onHit 0.24 amt 2' and 'CAP stamina 35.8/36 onHit 0.24 amt 3'.",
+    "verified": true,
+    "fix": "Cap stamina refunds (for example 1 proc per 0.5 s, or a refund that falls off with run time), or increase drain by about +10% per 15 s of run time, so a strong hunt lasts about 60-120 s. AUTO HUNT then speeds up hunts instead of replacing them.",
+    "effort": "medium",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "Coin pack promises 'about 10 minutes of income' but gives about 40 s, and GET COINS points to it",
+    "impact": 3,
+    "what": "COIN PACK (35 R$) gives max(1000, 0.75 x reward of the highest unlocked map, 5% of earned). Map 1: 1,500 coins. With map 2 unlocked: 45,000, while one 45-48 s map-2 hunt in my sim paid 61-86k. At map 4: about 2.1e7 against about 3.9e7 earned per minute. So the pack is roughly 30-45 s of income, about 15-20x below its description. The tree's 'GET COINS' button, shown whenever a node is unaffordable, opens straight to this pack.",
+    "evidence": "Premium.luau:25 desc 'About 10 minutes of income.'; Config.coinPack (Config.luau, after newData); Tree.luau:298-308 showGetCoins; Shop.luau:317 tree.onStore -> openStore('boosts','coins'); sim RUN 18-26 gains.",
+    "verified": true,
+    "fix": "Track coins per minute in the session and set the pack to 10 minutes of that (with a floor), or drop the time claim and print the exact '+45K COINS' on the tile and button. Point GET COINS at x2 COINS 15M or a starter bundle when the pack is weak.",
+    "effort": "small",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "Robux tokens cost 4-6x the same item bought with seeds",
+    "impact": 3,
+    "what": "JUICE CRATE costs 15 R$, while the identical vending card 'Juice Crate' (+40 bottles) costs 1 seed, which is 2.5 R$ through SEED BAG (10 seeds / 25 R$): 6x. TWIN LANTERN costs 35 R$ vs 3 seeds (7.5 R$); GOURMET LANTERN 49 R$ vs 5 seeds (12.5 R$). Both sit in the same BOOSTS tab, so players who compare will feel overcharged.",
+    "evidence": "Premium.luau:22, :26, :28-29; Config.luau Vending (dup 3, ref 5, bottles 1 seed); Store.luau BOOST_KEYS lists seeds packs, crate and peg_* together.",
+    "verified": true,
+    "fix": "Remove crate/peg_dup/peg_ref as separate products (seeds cover them), or price them at most about 1.5x the seed route. Keep FIREWORK LANTERN (not in the vendor) as a Robux exclusive.",
+    "effort": "small",
+    "conflictsWithUserDecision": "The Robux item list was the user's 'сделай все пункты' (do all items); removing items changes that list, so ask first. Repricing does not."
+   },
+   {
+    "title": "Rebirth wipes Robux lanterns and seed purchases, and later rebirths add almost nothing",
+    "impact": 3,
+    "what": "doRebirth sets pegs = {} and bins = nil. That deletes Robux-bought TWIN/GOURMET/FIREWORK lanterns (35-75 R$ each) and every Better Prices / Lantern Polish bought with seeds, which can also come from Robux. The rebirth screen only lists 'LANTERNS' under RESETS and does not say that paid ones go too, which invites complaints. Separately, the multipliers are linear (coins 1+n, damage 1+0.5n) while fruit value grows about 5x per map. Rebirth 10 -> 11 means replaying all 22 maps for +9% coins and +4.5% damage, so the long-term loop dies after a few rebirths.",
+    "evidence": "Config.luau doRebirth (data.pegs = {}, data.bins = nil); Config.Rebirth {coins = 1.0, damage = 0.5}, rebirthMults, rebirthNeed = min(4 + 2n, 22); Rebirth.luau:127 RESETS list.",
+    "verified": true,
+    "fix": "Keep special lanterns (dup/ref/bomb) and the vending price multiplier through rebirth, or refund the seeds and warn in RESETS. Make the rebirth bonus multiplicative or tied to the best map (for example coins x(1.6^n)).",
+    "effort": "small",
+    "conflictsWithUserDecision": "The user asked for 'перерождение с множителем золота и урона' (rebirth with gold and damage multipliers); the linear formula and the reset list are agent choices, so changing them is within the request."
+   },
+   {
+    "title": "Away income pays nothing if the hopper is empty, and the 'X2' button reads like x2 coins",
+    "impact": 3,
+    "what": "Offline income only juices leftover stock: if stockTotal is 0, nothing is paid. Players usually leave after the stand has juiced everything, so 'The stand works while you're away' pays 0 for them. The always-visible NIGHT SHIFT+ button shows 'X2 [R$]179', which is easy to read as the x2 COINS pass (249 R$).",
+    "evidence": "Shop.luau:438 condition '... and self.stockTotal > 0'; Shop.luau:440 can = min(stockTotal, away x rate); Premium.luau:40 desc; Shop.luau:2523-2534 button text 'X2 ' + price.",
+    "verified": true,
+    "fix": "Give real away income: for example 10-25% of the average coins per minute over the last session, capped at 8 h (x2 with the pass), shown as 'WHILE YOU WERE AWAY +X' on login. Change the button text to 'AWAY x2' or 'OFFLINE x2'.",
+    "effort": "medium",
+    "conflictsWithUserDecision": "The user asked for the button to be visible; the wording is Claude's and can change."
+   },
+   {
+    "title": "Juice Club shows SOON at the top of PASSES, and there is no starter offer",
+    "impact": 3,
+    "what": "The subscription id is empty, so the full-width club tile (62 px of a 248 px panel) at the top of the PASSES tab always shows SOON. There is no first-purchase or starter bundle and nothing time-limited: the cheapest first purchases are a 5 R$ reroll or a 10 R$ token. An obvious offer is missing: a one-time starter pack after the first boss (for example 49 R$: 10 seeds + x2 COINS 30 min + 3 START ARMOR).",
+    "evidence": "Premium.luau:54 Subscription id = ''; Store.luau:271-273 club tile first in 'passes'; Game.client.luau:344-348 canBuy false for id '' -> 'soon'.",
+    "verified": true,
+    "fix": "Hide the club tile until the id exists (the user has to create the subscription in Creator Hub by hand). Add a one-time STARTER PACK tile, opened from the first-boss results.",
+    "effort": "small",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "Seed-bought upgrades land on random lanterns and customers (low policy risk)",
+    "impact": 2,
+    "what": "Items bought with seeds (sold for Robux) or with Robux land at random: Lantern Polish = '6 random lanterns', Twin/Gourmet = a random lantern, Big Spender = a random customer type, and the vendor offers a random 3 of 5 cards and rerolls them after each purchase. The item is known, but how much it is worth depends on where it lands. The pachinko was already replaced because the user thought it 'looks like a casino'. Whether Roblox's paid random items rules (odds disclosure) apply here is unverified; risk looks low.",
+    "evidence": "Shop.luau:1395-1413 buyCard randomPlainPegs/shuffle; Shop.luau:1305-1314 binDouble random kind; Shop.luau:1379-1386 rollCards shuffle; Shop.luau:1470-1474 Robux peg tokens on randomPlainPegs.",
+    "verified": true,
+    "fix": "Let the player pick the lantern or customer (tap a band), or show which one before buying. Keep the vendor offer fixed until the player rerolls it.",
+    "effort": "medium",
+    "conflictsWithUserDecision": ""
+   },
+   {
+    "title": "Coin suffixes are hard to tell apart (Q vs Qi)",
+    "impact": 1,
+    "what": "Font.num uses 'Q' for 1e15 and 'Qi' for 1e18. Late maps reach 1e19-1e22, so 'Q' vs 'Qi' and 'Sx' vs 'Sp' are easy to mix up on small pixel text.",
+    "evidence": "Font.luau:146-147",
+    "verified": true,
+    "fix": "Use 'Qa' and 'Qi', or switch to letter notation (aa, ab ...) above 1e15.",
+    "effort": "small",
+    "conflictsWithUserDecision": ""
+   }
+  ],
+  "remove": [
+   "The JUICE CRATE Robux product (15 R$): the 1-seed vendor card gives exactly the same thing (or reprice it, see the finding).",
+   "The 6 s countdown bar on the ONE MORE TRY offer.",
+   "The 'X2' price text on the NIGHT SHIFT+ wall button (reads as x2 coins)."
+  ],
+  "keep": [
+   "No skill-tree nodes or maps sold for Robux; Robux only speeds things up and adds cosmetics.",
+   "Server-side ProcessReceipt with receipt memory and save-before-grant (Main.server.luau:228-252), and pending grants with acknowledgement.",
+   "Seed growth cap with server credits for purchases and daily rewards (Main.server.luau:530-560).",
+   "Store, NIGHT SHIFT+, boosts and GET COINS hidden during the tutorial; purchases only from a player's button press.",
+   "Prices come from Roblox (regional pricing), with the robux icon on every price.",
+   "The DAILY -> VIP link and the boost chips are sensible, low-pressure upsells."
+  ],
+  "bugs": [
+   "Shop.luau:435-462 - Night Shift converts the current hunt's loot (already in data.stock from Hunt:commit, Hunt.luau:1693/1726) at raw value, skipping customers, lanterns and Better Prices; the comment says it should only juice stock from before the hunt.",
+   "Hunt.luau:2100-2104 - ONE MORE TRY Robux offer opens in the first-session tutorial hunt (no self.tut check, unlike autoShown/canSummon at Hunt.luau:1832-1837).",
+   "Shop.luau:1287-1292 + :1399-1401 - Better Prices multiplies customer multipliers by 1.25 per purchase with no cap (measured bin1 = 210,195 after 50 buys).",
+   "Premium.luau:25 - COIN PACK description 'About 10 minutes of income' vs Config.coinPack giving about 30-45 s of income (map 2: 45,000 vs about 61-86k per 45 s hunt).",
+   "Config.luau doRebirth - wipes Robux-bought special lanterns (pegs = {}) and seed-bought customer multipliers (bins = nil) without saying so on the rebirth screen.",
+   "Main.server.luau:530-560 - saves are client-written; only seeds/daily are checked, so money/earned (leaderboard value, shown with VIP/club badges) can be spoofed (economy integrity; not exploited in testing)."
+  ],
+  "quickWins": [
+   "Gate openOffer with `not self.tut and data.runs >= 3 and self:offerHook()` and drop the countdown (Hunt.luau:2103).",
+   "In Shop:enter, run Night Shift before the hunt loot goes into data.stock and pay the stand rate: value x sum(KIND_W x bins) + tips.",
+   "Make Better Prices additive or raise its seed price each time with a cap (Config.Vending 'mult', Shop:buyCard).",
+   "Map 1: bossHp 160 -> about 70 and apple value 4 -> 6 (Config.Maps[1], Fruits[1]) so the first boss falls by hunt 4-6 instead of 17.",
+   "Print the exact coin amount on COIN PACK and remove the '10 minutes' claim.",
+   "Hide the Juice Club tile until the subscription id exists.",
+   "Rename the NIGHT SHIFT+ button price text from 'X2' to 'AWAY x2'."
+  ]
+ }
+]

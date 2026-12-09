@@ -1,0 +1,74 @@
+# 2026-12-08: renamed in game - update Name/Description in Creator Hub for these products
+#   (pachinko board -> juice stand; keys, ids and prices unchanged):
+#   peg_dup, peg_ref, peg_bomb, boost_lucky, skin_board_dark, skin_board_bamboo, skin_board_marble, luckybin (pass)
+#
+# Juice Ronin — ID товаров
+#
+# Как заполнить:
+#  1. Creator Hub -> твоя игра -> Monetization -> Developer Products / Passes / Subscriptions.
+#  2. Создай товар: Name и Description скопируй отсюда, цену поставь как здесь.
+#  3. Скопируй ID созданного товара и впиши после `id =` в его строке.
+#  4. Запусти:  python tools/apply_ids.py   (впишет все ID в игру и пересоберёт её)
+# Пустые ID можно оставить: такие товары в игре показывают SOON.
+# Формат строки: ключ | Name | Description | цена | id =
+
+[DEVELOPER PRODUCTS]  (Monetization -> Developer Products)
+continue | Juice Ronin: One More Try | +5 stamina, keep hunting. | 19 R$ | id = 3741347587
+armor | Juice Ronin: Start Armor | Stamina stops draining for 6 sec at the start. | 10 R$ | id = 3741347594
+cards3 | Juice Ronin: Boost Pack | Start a run with 3 boost cards. | 25 R$ | id = 3741347604
+reroll | Juice Ronin: Reroll | New boost cards to pick from. | 5 R$ | id = 3741347610
+summon | Juice Ronin: Summon Boss | The big fruit comes right now. | 25 R$ | id = 3741347616
+seeds10 | Juice Ronin: Seed Bag | 10 golden seeds. | 25 R$ | id = 3741347623
+seeds50 | Juice Ronin: Seed Sack | 50 golden seeds. | 99 R$ | id = 3741347630
+seeds200 | Juice Ronin: Seed Chest | 200 golden seeds. | 349 R$ | id = 3741347638
+coins | Juice Ronin: Coin Pack | About 10 minutes of income. | 35 R$ | id = 3741347647
+crate | Juice Ronin: Juice Crate | +40 bottles of your best fruit. | 15 R$ | id = 3741347656
+squeeze | Juice Ronin: Squeeze All | Juice the whole stock at once. | 10 R$ | id = 3741347663
+peg_dup | Juice Ronin: Twin Lantern | Customers under it bring a friend: +1 bottle. | 35 R$ | id = 3741347673
+peg_ref | Juice Ronin: Gourmet Lantern | Customers buy the next fruit. | 49 R$ | id = 3741347679
+peg_bomb | Juice Ronin: Firework Lantern | Bursts: nearby lanterns pay. | 75 R$ | id = 3741347688
+boost_coins | Juice Ronin: x2 Coins 15 Min | Double coins for 15 minutes. | 35 R$ | id = 3741347697
+boost_seeds | Juice Ronin: x2 Seeds 15 Min | Double golden seeds for 15 minutes. | 35 R$ | id = 3741347704
+boost_lucky | Juice Ronin: Rush Hour | Rich customers come more often for 15 min. | 49 R$ | id = 3741347711
+
+[SKINS]  (тоже Developer Products, по одному на каждый скин)
+skin_samurai_ninja | Samurai Skin: Ninja | Cosmetic samurai skin, yours forever. | 149 R$ | id = 3741347721
+skin_samurai_knight | Samurai Skin: Knight | Cosmetic samurai skin, yours forever. | 149 R$ | id = 3741347730
+skin_samurai_cat | Samurai Skin: Cat Samurai | Cosmetic samurai skin, yours forever. | 149 R$ | id = 3741347738
+skin_samurai_gold | Samurai Skin: Golden Ronin | Cosmetic samurai skin, yours forever. | 149 R$ | id = 3741347745
+skin_samurai_triple | Samurai Skin: Three Blades | Cosmetic samurai skin, yours forever. | 149 R$ | id = 3741347753
+skin_sword_fire | Sword Trail: Fire Slash | Cosmetic sword trail, yours forever. | 99 R$ | id = 3741347761
+skin_sword_ice | Sword Trail: Ice Slash | Cosmetic sword trail, yours forever. | 99 R$ | id = 3741347773
+skin_sword_rainbow | Sword Trail: Rainbow Slash | Cosmetic sword trail, yours forever. | 99 R$ | id = 3741347784
+skin_juice_neon | Juice Color: Neon Juice | Cosmetic juice color, yours forever. | 79 R$ | id = 3741347796
+skin_juice_gold | Juice Color: Gold Juice | Cosmetic juice color, yours forever. | 79 R$ | id = 3741347807
+skin_juice_confetti | Juice Color: Confetti | Cosmetic juice color, yours forever. | 79 R$ | id = 3741347813
+skin_bottle_glass | Bottle Skin: Clear Glass | Cosmetic bottle skin, yours forever. | 79 R$ | id = 3741347820
+skin_bottle_gold | Bottle Skin: Gold Bottles | Cosmetic bottle skin, yours forever. | 79 R$ | id = 3741347827
+skin_bottle_glow | Bottle Skin: Glow Bottles | Cosmetic bottle skin, yours forever. | 79 R$ | id = 3741347834
+skin_board_dark | Street Theme: Night Street | Cosmetic street theme, yours forever. | 99 R$ | id = 3741347841
+skin_board_bamboo | Street Theme: Bamboo Street | Cosmetic street theme, yours forever. | 99 R$ | id = 3741347851
+skin_board_marble | Street Theme: Stone Street | Cosmetic street theme, yours forever. | 99 R$ | id = 3741347854
+skin_wall_dark | Wall Skin: Dark Wall | Cosmetic wall skin, yours forever. | 99 R$ | id = 3741347865
+skin_wall_bamboo | Wall Skin: Bamboo Wall | Cosmetic wall skin, yours forever. | 99 R$ | id = 3741347873
+skin_wall_marble | Wall Skin: Marble Wall | Cosmetic wall skin, yours forever. | 99 R$ | id = 3741347879
+skin_frame_gold | Leaderboard Frame: Gold Frame | Cosmetic leaderboard frame, yours forever. | 49 R$ | id = 3741347887
+skin_frame_fire | Leaderboard Frame: Fire Frame | Cosmetic leaderboard frame, yours forever. | 49 R$ | id = 3741347895
+skin_frame_ice | Leaderboard Frame: Ice Frame | Cosmetic leaderboard frame, yours forever. | 49 R$ | id = 3741347904
+
+[GAME PASSES]  (Monetization -> Passes)
+x2coins | x2 Coins | Double coins forever. | 249 R$ | id = 2113180400
+autohunt | Auto Hunt | The samurai hunts by himself. Toggle in the hunt. | 299 R$ | id = 2113426369
+nightshift | Night Shift+ | The stand works while you're away, x2 income. | 179 R$ | id = 2115084351
+spout | Extra Spout | +1 bottle spout from day one. | 129 R$ | id = 2113784398
+twin | Shadow Twin | A shadow twin slices with you from the start. | 199 R$ | id = 2114380379
+dragon | Paper Dragon | Dragon scrolls appear from the start. | 299 R$ | id = 2114802370
+reroll_pass | +1 Reroll | +1 card reroll every run. | 99 R$ | id = 2113514395
+star | Starting Star | Every run starts with a boost card pick. | 149 R$ | id = 2113596370
+luckybin | Golden Daimyo | A golden lord visits often and pays at least x5. | 149 R$ | id = 2113478390
+vendor | Seed Vendor | Seed vending machine from the start. | 99 R$ | id = 2114718378
+fast | Fast Juicer | The juicer works twice as fast. | 99 R$ | id = 2113650400
+vip | VIP | x1.5 coins and seeds, x2 daily reward, gold name. | 449 R$ | id = 2113252383
+
+[SUBSCRIPTION]  (Monetization -> Subscriptions; ID выглядит как EXP-...; цена в деньгах, тариф $2.99)
+club | Juice Club | Daily +5 seeds, x1.5 coins, a missed day keeps your streak, colored name. | $2.99 / month | id = 
