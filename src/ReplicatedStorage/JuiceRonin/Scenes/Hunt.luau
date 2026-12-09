@@ -52,7 +52,9 @@ local CONTINUE_STAMINA = 5
 local NEWBIE_RUNS, NEWBIE_STAMINA = 3, 10 -- the first 3 hunts get +10 max stamina (the first one was a 13.5 s timer)
 local OFFER_MIN_RUNS = 3 -- the Robux ONE MORE TRY offer: not before the 4th hunt, never in the tutorial, only with a reason
 local FIRST_BOSS_STAMINA = 8 -- until the first boss ever is beaten: +8 stamina when it appears, no x1.5 drain
-local FREE_STAR_RUN, FREE_STAR_T = 1, 5 -- second hunt (runs == 1) without Power Star: a free star 5 s after landing
+local FREE_STAR_RUN, FREE_STAR_T = 1, 5
+-- Second Wind refund cap: at most this share of the stamina drain comes back (net drain >= 50%), banked up to 4 s of it
+local WIND_SHARE, WIND_BANK = 0.5, 4 -- second hunt (runs == 1) without Power Star: a free star 5 s after landing
 local STRIP_TIME = 3 -- pre-run token strip, seconds after landing
 local ARMOR_TIME = 6
 local AUTO_C = hex(0x5CC85A)
@@ -300,6 +302,7 @@ function Hunt:enter(params)
 	self.ctx.data.counters = self.ctx.data.counters or {}
 	self.loot, self.seeds = {}, 0
 	self.stamina = s.maxStamina
+	self.windCap, self.windArmed = 0, false
 	self.grace = 1
 	self.xp, self.xpNeed, self.starOut = 0, Config.Base.xpToStar, false
 	self.progress = 0
@@ -865,10 +868,19 @@ function Hunt:hit(e, dmg: number, sx: number, sy: number, crit: boolean?)
 		self.hitSfx = true
 	end
 	self:addXp(s.xpPerHit * (1 + s.xp))
-	if s.staminaOnHit > 0 and random() < s.staminaOnHit then
-		local gain = 1 + s.staminaOnHitAmount
-		self.stamina = min(s.maxStamina, self.stamina + gain)
-		self.fx:number(self.p.x, self.p.y - 20, gain == 1 and "+1" or "+" .. fmt(gain), GREEN)
+	-- Second Wind (2026-12-09, evaluation: it rolled for every fruit a swing, chain, bolt or clone touched, so from
+	-- map 2-3 stamina came back faster than it drained and hunts never ended): one roll per swing, and the refund is
+	-- capped by windCap (WIND_SHARE of the drain, banked up to WIND_BANK s), so stamina always runs out in the end
+	if self.windArmed then
+		self.windArmed = false
+		if s.staminaOnHit > 0 and random() < s.staminaOnHit then
+			local gain = min(1 + s.staminaOnHitAmount, self.windCap)
+			if gain >= 0.25 then
+				self.windCap -= gain
+				self.stamina = min(s.maxStamina, self.stamina + gain)
+				self.fx:number(self.p.x, self.p.y - 20, "+" .. fmt(gain), GREEN)
+			end
+		end
 	end
 	if s.fruitOnHit > 0 and random() < s.fruitOnHit and self.nFruits < s.maxFruits + 6 then
 		local f = self:spawnFruit(self:pickFruit())
@@ -1058,6 +1070,7 @@ function Hunt:slash()
 	self.rx, self.ry = mx, my -- the reticle snaps onto the slash
 	self.atkT = self:cooldown()
 	self.swings += 1
+	self.windArmed = true -- Second Wind: one roll per swing (the first fruit it hits), not one per fruit
 	self.ctx.sfx("swing")
 	p.slashT = 0.22
 	if abs(mx - p.x) > 1 then p.flip = mx < p.x end
@@ -2594,7 +2607,9 @@ function Hunt:step(dt: number)
 		if self.grace > 0 then
 			self.grace -= dt
 		elseif tm.armor <= 0 and self.state == "play" then
-			self.stamina -= self.mapDef.drain * ((self.boss and not self.firstBoss) and 1.5 or 1) * dt
+			local rate = self.mapDef.drain * ((self.boss and not self.firstBoss) and 1.5 or 1)
+			self.stamina -= rate * dt
+			self.windCap = min(self.windCap + rate * WIND_SHARE * dt, rate * WIND_BANK)
 		end
 	end
 	if self.stamina <= 0 and self.state == "play" then

@@ -270,7 +270,7 @@ Config.Tree = {
 	{ id = "stam", name = "Deep Breath", branch = "blade", x = -1, y = 1, parent = "dmg", max = 12, cost = 20, growth = 1.6,
 		stat = "maxStamina", per = 2, icon = "heart", desc = "+{v} max stamina." },
 	{ id = "onhit", name = "Second Wind", branch = "blade", x = -2, y = 1, parent = "stam", max = 6, cost = 350, growth = 1.9,
-		stat = "staminaOnHit", per = 0.03, pct = true, icon = "heart", desc = "{v} chance to gain 1 stamina on hit." },
+		stat = "staminaOnHit", per = 0.03, pct = true, icon = "heart", desc = "{v} chance a swing gives back 1 stamina." },
 	{ id = "star", name = "Power Star", branch = "blade", x = -3, y = 0, parent = "spd", max = 1, cost = 400, growth = 1,
 		stat = "powerStar", per = 1, icon = "star", desc = "Filling the XP bar spawns a star. Slice it to pick a boost." },
 	{ id = "xp", name = "Quick Study", branch = "blade", x = -4, y = 0, parent = "star", max = 6, cost = 1500, growth = 2,
@@ -448,7 +448,7 @@ Config.Tree = {
 		needMap = 8, pegTier = 8, pegCount = 4, icon = "peg", desc = "Upgrade 4 random lanterns to Starlight (+{c} coins per sale)." },
 	-- run / card mastery and tool upgrades
 	{ id = "windamt", name = "Deep Recovery", branch = "blade", x = -2, y = -2, parent = "area", max = 3, cost = 8000, growth = 3,
-		needMap = 2, stat = "staminaOnHitAmount", per = 1, icon = "heart2", desc = "Stamina on hit gives +{v} more stamina." },
+		needMap = 2, stat = "staminaOnHitAmount", per = 0.5, icon = "heart2", desc = "Second Wind gives +{v} more stamina." },
 	{ id = "armortime", name = "Long Guard", branch = "blade", x = -6, y = 1, parent = "endure", max = 5, cost = 4000, growth = 2.2,
 		needMap = 1, stat = "armorTime", per = 2, icon = "shield", desc = "ARMOR lasts +{v} sec longer (cards and tokens)." },
 	{ id = "ragedmg", name = "Burning Rage", branch = "blade", x = -7, y = 1, parent = "armortime", max = 5, cost = 12000, growth = 2.3,
@@ -625,7 +625,7 @@ Config.Cards = {
 	{ id = "fruitful", name = "FRUITFUL", icon = "tree", desc = "+6% chance to spawn a fruit on hit.", stat = "fruitOnHit", add = 0.06 },
 	{ id = "magnet", name = "MAGNET", icon = "magnet", desc = "A magnet pulls fruits for 6 sec.", spawn = "magnet" },
 	{ id = "seed", name = "GOLDEN SEED", icon = "seed", desc = "+1% golden seed chance.", stat = "goldenSeedChance", add = 0.01 },
-	{ id = "wind", name = "SECOND WIND", icon = "heart", desc = "+6% chance to gain 1 stamina on hit.", stat = "staminaOnHit", add = 0.06 },
+	{ id = "wind", name = "SECOND WIND", icon = "heart", desc = "+6% chance a swing gives back 1 stamina.", stat = "staminaOnHit", add = 0.06 },
 	{ id = "muscle", name = "MUSCLE MEMORY", icon = "sword", desc = "Every hit adds +0.3% damage.", stat = "muscle", add = 0.003 },
 	{ id = "far", name = "FAR STRIKE", icon = "arrow", desc = "Far from you = up to +40% damage.", stat = "farStrike", add = 0.4 },
 	{ id = "study", name = "XP BOOST", icon = "star", desc = "+30% XP this run.", stat = "xp", add = 0.3 },
@@ -648,7 +648,7 @@ Config.Blades = {
 	{ id = "meadow", name = "Meadow Edge", map = 1, mult = 1.3, perk = "lootDouble", add = 0.05, desc = "x1.3 damage, +5% chance for 2x fruit.", icon = "blade_meadow" },
 	{ id = "frost", name = "Frost Fang", map = 2, mult = 1.6, perk = "doubleStrike", add = 0.08, desc = "x1.6 damage, +8% double strike.", icon = "blade_frost" },
 	{ id = "ember", name = "Ember Katana", map = 3, mult = 2, perk = "critChance", add = 0.1, desc = "x2 damage, +10% critical chance.", icon = "blade_ember" },
-	{ id = "sakura", name = "Sakura Blade", map = 4, mult = 2.5, perk = "staminaOnHit", add = 0.06, desc = "x2.5 damage, +6% stamina on hit.", icon = "blade_sakura" },
+	{ id = "sakura", name = "Sakura Blade", map = 4, mult = 2.5, perk = "staminaOnHit", add = 0.06, desc = "x2.5 damage, +6% Second Wind.", icon = "blade_sakura" },
 	{ id = "lunar", name = "Lunar Edge", map = 5, mult = 3.2, perk = "critDamage", add = 1, desc = "x3.2 damage, critical hits +x1.", icon = "blade_lunar" },
 	{ id = "nebula", name = "Nebula Blade", map = 6, mult = 4, perk = "muscle", add = 0.002, desc = "x4 damage, +0.2% damage per hit.", icon = "blade_nebula" },
 	{ id = "spirit", name = "Spirit Katana", map = 7, mult = 5, perk = "bossDamage", add = 0.3, desc = "x5 damage, +30% damage to big fruits.", icon = "blade_spirit" },
@@ -657,14 +657,14 @@ Config.Blades = {
 	{ id = "jadecut", name = "Jade Cutter", map = 9, mult = 8.5, perk = "lootDouble", add = 0.06, desc = "x8.5 damage, +6% chance for 2x fruit.", icon = "blade_jadecut" },
 	{ id = "dune", name = "Dune Saber", map = 10, mult = 11, perk = "doubleStrike", add = 0.08, desc = "x11 damage, +8% double strike.", icon = "blade_dune" },
 	{ id = "tide", name = "Tide Fang", map = 11, mult = 14.3, perk = "critChance", add = 0.08, desc = "x14.3 damage, +8% critical chance.", icon = "blade_tide" },
-	{ id = "spore", name = "Spore Katana", map = 12, mult = 18.6, perk = "staminaOnHit", add = 0.05, desc = "x18.6 damage, +5% stamina on hit.", icon = "blade_spore" },
+	{ id = "spore", name = "Spore Katana", map = 12, mult = 18.6, perk = "staminaOnHit", add = 0.05, desc = "x18.6 damage, +5% Second Wind.", icon = "blade_spore" },
 	{ id = "thunder", name = "Thunder Edge", map = 13, mult = 24, perk = "critDamage", add = 1, desc = "x24 damage, critical hits +x1.", icon = "blade_thunder" },
 	{ id = "wraith", name = "Wraith Blade", map = 14, mult = 31, perk = "bossDamage", add = 0.4, desc = "x31 damage, +40% damage to big fruits.", icon = "blade_wraith" },
 	{ id = "geode", name = "Geode Katana", map = 15, mult = 41, perk = "valueBonus", add = 0.25, desc = "x41 damage, +25% coins from bottles.", icon = "blade_geode" },
 	{ id = "zephyr", name = "Zephyr Edge", map = 16, mult = 53, perk = "lootDouble", add = 0.12, desc = "x53 damage, +12% chance for 2x fruit.", icon = "blade_zephyr" },
 	{ id = "cog", name = "Cog Blade", map = 17, mult = 69, perk = "doubleStrike", add = 0.16, desc = "x69 damage, +16% double strike.", icon = "blade_cog" },
 	{ id = "sugar", name = "Sugar Saber", map = 18, mult = 90, perk = "critChance", add = 0.16, desc = "x90 damage, +16% critical chance.", icon = "blade_sugar" },
-	{ id = "void", name = "Void Katana", map = 19, mult = 116, perk = "staminaOnHit", add = 0.1, desc = "x116 damage, +10% stamina on hit.", icon = "blade_void" },
+	{ id = "void", name = "Void Katana", map = 19, mult = 116, perk = "staminaOnHit", add = 0.1, desc = "x116 damage, +10% Second Wind.", icon = "blade_void" },
 	{ id = "solar", name = "Solar Blade", map = 20, mult = 151, perk = "critDamage", add = 2, desc = "x151 damage, critical hits +x2.", icon = "blade_solar" },
 	{ id = "aurora", name = "Aurora Katana", map = 21, mult = 197, perk = "bossDamage", add = 0.8, desc = "x197 damage, +80% damage to big fruits.", icon = "blade_aurora" },
 	{ id = "infinity", name = "Infinity Edge", map = 22, mult = 256, perk = "valueBonus", add = 0.5, desc = "x256 damage, +50% coins from bottles.", icon = "blade_infinity" },
@@ -791,6 +791,8 @@ function Config.newData()
 		daily = { day = 0, streak = 0 }, -- server-owned: last claimed UTC day number and streak (1..7)
 		cosmetics = {}, -- [slot] = equipped skin id (ownership is server-side: ctx.premium.owned)
 		autoHunt = false, -- AUTO HUNT pass toggle
+		-- incomeRate (nil until measured): coins per minute, running average (Game.client); COIN PACK and daily use it
+		-- standRate (nil until the first sales): coins the stand pays per coin of bottle value, Night Shift pays at it
 		appliedGrants = {}, -- [tostring(gid)] = true: Robux coin/seed packs already added (kept by New Game)
 		counters = {}, -- quest counters, see Config.Quests (Hunt adds to them)
 		quests = {}, -- [questId] = true when the reward was claimed
@@ -804,11 +806,28 @@ function Config.newData()
 end
 
 -- coin pack size: about 10 minutes of income, grows with progress
-function Config.coinPack(data): number
+-- the old coin pack size; quest rewards stay on it
+function Config.coinBase(data): number
 	local map = Config.Maps[math.clamp(data.unlocked or 1, 1, #Config.Maps)]
 	local byMap = (map.reward or 0) * 0.75
 	local byEarned = (tonumber(data.earned) or 0) * 0.05
 	return math.max(1000, math.floor(math.max(byMap, byEarned)))
+end
+
+-- coins a minute this player really earns: data.incomeRate, a running average kept by Game.client (hunt + stand
+-- cycle). The save is client-written, so it is capped at all coins ever earned per minute (income grows ~x10 a map,
+-- so a real player's minute is ~0.3-1x of the lifetime total).
+function Config.incomePerMin(data): number
+	local r = tonumber(data.incomeRate) or 0
+	if r ~= r or r <= 0 then return 0 end
+	local earned = tonumber(data.earned) or 0
+	return math.min(r, math.max(100, earned))
+end
+
+-- COIN PACK (Robux) = "about 10 minutes of income" (2026-12-09: it gave ~40 s of a real player's income)
+Config.COIN_PACK_MIN = 10
+function Config.coinPack(data): number
+	return math.max(Config.coinBase(data), math.floor(Config.incomePerMin(data) * Config.COIN_PACK_MIN))
 end
 
 -- control schemes: "cursor" = samurai follows the cursor / finger / gamepad cursor and slashes at it;
@@ -821,12 +840,15 @@ end
 Config.Daily = {
 	seeds = { 1, 1, 2, 2, 3, 3, 6 },
 	coinK = { 0.05, 0.08, 0.1, 0.15, 0.2, 0.25, 0.5 },
+	-- 2026-12-09: the map-based coins were 0.1-4% of one hunt by map 6; now also minutes of the player's real income
+	minutes = { 1, 1.5, 2, 3, 4, 5, 10 },
 	minCoins = 100,
 }
 function Config.dailyReward(data, streakDay: number)
 	local d = Config.Daily
 	local map = Config.Maps[math.clamp(data.unlocked or 1, 1, #Config.Maps)]
-	local coins = math.max(d.minCoins, math.floor((map.reward or 0) * d.coinK[streakDay]))
+	local coins = math.max(d.minCoins, math.floor((map.reward or 0) * d.coinK[streakDay]),
+		math.floor(Config.incomePerMin(data) * d.minutes[streakDay]))
 	return coins, d.seeds[streakDay]
 end
 
@@ -874,7 +896,7 @@ function Config.questProgress(data, q): number
 end
 
 function Config.questReward(data, q): (number, number)
-	return math.floor(Config.coinPack(data) * q.coinK), q.seeds
+	return math.floor(Config.coinBase(data) * q.coinK), q.seeds
 end
 
 ------------------------------------------------------------------ rebirth (2026-12-08)
@@ -909,6 +931,7 @@ function Config.doRebirth(data): boolean
 	data.unlocked = 1
 	data.bosses = {}
 	data.quota, data.bossLeft = {}, {}
+	data.standRate = nil -- lanterns were reset: Night Shift re-learns what the stand pays
 	return true
 end
 

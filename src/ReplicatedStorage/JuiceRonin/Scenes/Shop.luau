@@ -404,6 +404,15 @@ function Shop:refreshAllowed()
 	self.bestFruit = best
 end
 
+-- coins the stand really pays per coin of bottle value (customer multipliers, lantern tips, gourmet, collector),
+-- a running average of real sales (Shop:land); new players: the mean of the default customer multipliers
+local STAND_RATE0 = 1.37
+function Shop:standRate(): number
+	local r = tonumber(self.ctx.data.standRate)
+	if not r or r ~= r or r <= 0 then return STAND_RATE0 end
+	return r
+end
+
 function Shop:bottleValue(fi: number, n: number): number
 	return Config.Fruits[fi].value * (1 + (self.stats.moneyBonus or 0)) * n
 end
@@ -433,24 +442,37 @@ function Shop:enter(params)
 	ctx.openStore = function(tab, focus, slot) self:openStore(tab, focus, slot) end
 
 	-- Night Shift: the machine kept juicing while we hunted (stock that was there before this hunt);
-	-- the NIGHT SHIFT+ pass (idleMult > 1) also counts the time the player was offline
+	-- the NIGHT SHIFT+ pass (idleMult > 1) also counts the time the player was offline.
+	-- 2026-12-09 (evaluation: it sold this hunt's loot too, at the bare fruit price, skipping customers and lanterns,
+	-- so the node cut income up to -84% and the "x2" pass -68%): only the stock from before this hunt, paid at the
+	-- stand's own measured rate (d.standRate = what customers + lanterns really paid per coin of bottle value).
 	local away = params.fromHunt or (self.stats.idleMult or 1) > 1
 	if away and (self.stats.idle or 0) > 0 and (d.lastSeen or 0) > 0 and self.stockTotal > 0 then
+		local old = {} -- stock that was waiting before this hunt (Hunt:commit already added the loot)
+		local oldTotal = 0
+		local fresh = (params.lootApplied and params.loot) or {}
+		for id, c in d.stock do
+			local n = max(0, c - (fresh[id] or 0))
+			if n > 0 then
+				old[id] = n
+				oldTotal += n
+			end
+		end
 		local away = os.time() - d.lastSeen
-		local can = min(self.stockTotal, floor(away * self.stats.machineRate * self.stats.spouts))
+		local can = min(oldTotal, floor(away * self.stats.machineRate * self.stats.spouts))
 		if can > 0 then
-			local frac = can / self.stockTotal
+			local frac = can / oldTotal
 			local gain = 0
-			for id, c in d.stock do
+			for id, c in old do
 				local f = Config.FruitIndex[id]
-				if f and c > 0 then
+				if f then
 					local take = min(c, floor(c * frac + 0.5))
-					d.stock[id] = c - take
+					d.stock[id] -= take
 					if d.stock[id] <= 0 then d.stock[id] = nil end
 					gain += self:bottleValue(f.index, take)
 				end
 			end
-			gain *= self:coinMult() * (self.stats.idleMult or 1)
+			gain *= self:standRate() * self:coinMult() * (self.stats.idleMult or 1)
 			d.money += gain
 			d.earned = (d.earned or 0) + gain
 			if gain > 0 then
@@ -1005,6 +1027,7 @@ function Shop:land(b, k: number)
 	local info = self:bandOf(s)
 	local now = self.t
 	local gourmet, recycled = false, false -- their words pop after the payout label exists (so they avoid it)
+	local v0 = b.value -- for the stand rate (Night Shift pays at it)
 	-- 1. gourmet lanterns over the customer: the bottle becomes the next unlocked fruit
 	for _, i in info.ref do
 		if random() < GOURMET_P then
@@ -1048,6 +1071,10 @@ function Shop:land(b, k: number)
 	else
 		-- 4. base pay
 		c += b.value * self:binMult(k) * cm
+	end
+	if v0 > 0 and cm > 0 then
+		local r = math.clamp(c / (v0 * cm), 0, 1e9)
+		d.standRate = self:standRate() * 0.97 + r * 0.03
 	end
 	if c > 0 then
 		d.money += c

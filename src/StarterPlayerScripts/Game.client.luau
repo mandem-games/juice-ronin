@@ -318,6 +318,7 @@ local function applyState(st)
 			if g.coins then
 				data.money = (data.money or 0) + g.coins
 				data.earned = (data.earned or 0) + g.coins
+				ctx.grantCoins = (ctx.grantCoins or 0) + g.coins
 			end
 			ctx.lastGrant = { key = g.key, coins = g.coins, seeds = g.seeds, t = os.clock() }
 			save(true)
@@ -488,6 +489,22 @@ local function presentOk(c): boolean
 	return false
 end
 
+-- data.incomeRate: coins a minute over the hunt + stand cycle (Config.incomePerMin: COIN PACK, daily reward).
+-- Sampled every 30 s outside the menu; coins from Robux packs are left out (ctx.grantCoins).
+local incomeT, incomeE = os.clock(), nil
+ctx.grantCoins = 0
+local function trackIncome()
+	local now = os.clock()
+	if now - incomeT < 30 then return end
+	local e = tonumber(data.earned) or 0
+	if incomeE and currentName ~= "Menu" then
+		local sample = math.max(0, e - incomeE - ctx.grantCoins) / ((now - incomeT) / 60)
+		local old = tonumber(data.incomeRate)
+		data.incomeRate = (old and old == old) and (old * 0.85 + sample * 0.15) or sample
+	end
+	incomeT, incomeE, ctx.grantCoins = now, e, 0
+end
+
 local function frame(dt: number)
 	dt = math.min(dt, 1 / 20)
 	ctx.time += dt
@@ -539,6 +556,7 @@ local function frame(dt: number)
 	input.wheel = 0
 	table.clear(input.keys)
 	if dirty and os.clock() - lastSave > 8 then save(true) end
+	trackIncome()
 end
 
 RunService.RenderStepped:Connect(frame)

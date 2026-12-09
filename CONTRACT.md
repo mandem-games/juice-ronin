@@ -439,3 +439,16 @@ Test: `tools/shots/funnels.luau` (FUNNELS OK). Studio Play: server log `[JuiceRo
   (`data.counters.betterPrices`); the card is no longer dealt after that.
 - Test the server without Studio: `python tools/server_test.py tools/server/save_safety.luau` (mock DataStores with
   failure injection, virtual clock) -> SAVE SAFETY OK.
+
+## Balance: Second Wind, Night Shift, coin pack, daily (2026-12-09, user: "теперь баланс поправь, second wind и тд") — binding
+- Second Wind (`staminaOnHit`): one roll per swing (`self.windArmed`, set in `slash`), not per fruit hit. The refund is
+  capped: `windCap` fills at WIND_SHARE = 50% of the current drain, banked up to 4 s of drain, so stamina always runs out.
+  Deep Recovery: +0.5 per level (was +1). Bots: hunts from map 3 end after ~1-3 min (were stuck at the 240 s cap with
+  full stamina); all 22 maps ~54 min (was ~99), maps 6-22 still mostly one hunt each.
+- Night Shift (node + NIGHT SHIFT+): converts only the stock from before this hunt (Hunt:commit already added the loot),
+  paid at `Shop:standRate()` = running average of what the stand really paid per coin of bottle value (`data.standRate`,
+  updated in `Shop:land`, reset by rebirth; default 1.37). With Ruby lanterns: stand alone 5.0M, + node 6.5M, + pass 10.6M
+  (were 3.0M / 3.7M, i.e. the paid pass lowered income).
+- COIN PACK = max(old size `Config.coinBase`, 10 min of `Config.incomePerMin`). `data.incomeRate` is a running average
+  of coins a minute kept by Game.client (sampled every 30 s outside the menu, Robux pack coins excluded), capped at
+  all coins ever earned per minute. Daily coins = max(old, income x {1,1.5,2,3,4,5,10} minutes). Quest coins stay on coinBase.
