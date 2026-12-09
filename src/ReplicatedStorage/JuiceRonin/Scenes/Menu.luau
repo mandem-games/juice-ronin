@@ -182,10 +182,14 @@ function Menu:activate(id: string)
 		self.confirm = false
 	elseif id == "yes" then
 		local data = ctx.data
-		local keepOb, keepObp = data.ob, data.obp
+		-- kept by New Game: funnel steps (already sent), applied Robux packs (else a pending pack would be added again)
+		-- and seeds (sold for Robux, 2026-12-09)
+		local keepOb, keepObp, keepGrants, keepSeeds = data.ob, data.obp, data.appliedGrants, data.seeds
 		table.clear(data)
 		for k, v in Config.newData() do data[k] = v end
-		data.ob, data.obp = keepOb, keepObp -- funnels: onboarding steps were already sent for this player
+		data.ob, data.obp = keepOb, keepObp
+		data.appliedGrants = keepGrants or {}
+		data.seeds = tonumber(keepSeeds) or 0
 		ctx.save(true)
 		Funnels.ob(ctx, "play")
 		self.confirm = false

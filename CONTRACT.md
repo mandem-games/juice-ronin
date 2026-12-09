@@ -421,3 +421,21 @@ Test: `tools/shots/funnels.luau` (FUNNELS OK). Studio Play: server log `[JuiceRo
 - Onboarding funnel steps go out strictly in order (`data.obp` = reached but waiting); `Funnels.repair` fills holes in
   saves from the unordered version. Closing the first-launch controls picker counts as "Controls Chosen".
 - Test: `tools/shots/first10.luau` (prints FIRST10 OK). Bots now beat the first boss on hunt 3, ~3 min (was 13-17, 8.5-14).
+
+## Saves and exploit holes (2026-12-09, user: "сохранения и дыры поправь") — binding
+- Server session: on join the server takes a lock (`lock_<userId>` in the save store, UpdateAsync; another server's lock
+  is respected for 20 s), then reads the save and the premium state with retries. `Load` returns `(data|nil, "ok"|"error")`.
+  On "error" the client shows LOADING YOUR SAVE and asks again; it never starts on an empty save.
+- Nothing is written for a player whose save/premium wasn't read: `Save` events before a good load are ignored,
+  `savePrem` refuses, `ProcessReceipt` answers NotProcessedYet, Daily returns nil. Writes retry and log; leaving and
+  BindToClose wait for the final writes, then free the lock.
+- Receipts: one at a time per player; a failed premium save rolls the grant back (no double grant on Roblox's retry).
+  A coin/seed pack leaves `pending` only after the main save holding `appliedGrants[gid]` was written.
+- Seeds: a refilling drop allowance (60/min, banks up to 360) + server grants. Leaderboard uses a server-trusted value:
+  `data.earned` growth capped at x10 a minute + server grants. Saves with non-finite money/seeds/earned or > 3.5 MB are rejected.
+- Client: `ctx.save(true)` after a hunt ends, a boss falls, a tree buy, a quest claim, a vending card. New Game keeps
+  `appliedGrants`, `seeds` and funnel steps. `appliedGrants` is in `Config.newData`.
+- Better Prices: +25% of the base price per buy (was x1.25 compounded), at most `Config.BETTER_PRICES_MAX` = 20 buys
+  (`data.counters.betterPrices`); the card is no longer dealt after that.
+- Test the server without Studio: `python tools/server_test.py tools/server/save_safety.luau` (mock DataStores with
+  failure injection, virtual clock) -> SAVE SAFETY OK.

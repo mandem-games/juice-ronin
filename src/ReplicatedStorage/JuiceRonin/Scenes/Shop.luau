@@ -1378,7 +1378,10 @@ end
 ------------------------------------------------------------------ vending
 function Shop:rollCards()
 	local idx = {}
-	for i = 1, #Config.Vending do idx[i] = i end
+	local bp = (self.ctx.data.counters or {}).betterPrices or 0
+	for i, card in Config.Vending do
+		if card.id ~= "mult" or bp < Config.BETTER_PRICES_MAX then table.insert(idx, i) end
+	end
 	shuffle(idx)
 	self.cards = {}
 	for k = 1, min(3, #idx) do self.cards[k] = Config.Vending[idx[k]] end
@@ -1403,8 +1406,13 @@ function Shop:buyCard(card)
 	if card.id == "dup" or card.id == "ref" then
 		for _, i in self:randomPlainPegs(1) do self:changePeg(i, nil, card.id) end
 	elseif card.id == "mult" then
+		-- 2026-12-09 (evaluation: x1.25 per buy compounded, 50 buys = x70,000): +25% of the base price per buy,
+		-- at most Config.BETTER_PRICES_MAX buys (counted in data.counters.betterPrices)
 		local bins = self:ensureBins()
-		for k = 1, #bins do self:changeBin(k, bins[k] * 1.25) end
+		local base = Config.Board.bins
+		for k = 1, #bins do self:changeBin(k, bins[k] + (base[k] or 1) * 0.25) end
+		d.counters = d.counters or {}
+		d.counters.betterPrices = (d.counters.betterPrices or 0) + 1
 	elseif card.id == "pegs" then
 		-- up to Prism (tier 4), or the best peg tier the tree has opened (Jade..Starlight)
 		local cap = 4
@@ -1425,7 +1433,7 @@ function Shop:buyCard(card)
 		self:juiceCrate(R_VEND[1] + 17, R_VEND[2] + 10)
 	end
 	self:rollCards()
-	self.ctx.save()
+	self.ctx.save(true) -- seeds spent: saved at once
 end
 
 -- +40 of the best fruit fly into the hopper (vendor card and the JUICE CRATE token)

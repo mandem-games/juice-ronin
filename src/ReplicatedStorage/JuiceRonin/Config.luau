@@ -604,11 +604,13 @@ Config.Board = {
 	binHeight = 20,
 }
 
+-- Better Prices card: at most this many buys (2026-12-09: it compounded x1.25 without a limit)
+Config.BETTER_PRICES_MAX = 20
 -- vending machine cards (cost in golden seeds); each pick applies once
 Config.Vending = {
 	{ id = "dup", name = "Twin Lantern", seeds = 3, icon = "dup", desc = "The customer under it brings a friend: one more bottle." },
 	{ id = "ref", name = "Gourmet Lantern", seeds = 5, icon = "ref", desc = "Customers under it buy the next unlocked fruit's juice." },
-	{ id = "mult", name = "Better Prices", seeds = 4, icon = "bin", desc = "All customers pay +25%." },
+	{ id = "mult", name = "Better Prices", seeds = 4, icon = "bin", desc = "All customers pay +25% of the base price." },
 	{ id = "pegs", name = "Lantern Polish", seeds = 2, icon = "peg", desc = "6 random lanterns go up one tier." },
 	{ id = "bottles", name = "Juice Crate", seeds = 1, icon = "bottle", desc = "+40 bottles of your best fruit." },
 }
@@ -789,6 +791,7 @@ function Config.newData()
 		daily = { day = 0, streak = 0 }, -- server-owned: last claimed UTC day number and streak (1..7)
 		cosmetics = {}, -- [slot] = equipped skin id (ownership is server-side: ctx.premium.owned)
 		autoHunt = false, -- AUTO HUNT pass toggle
+		appliedGrants = {}, -- [tostring(gid)] = true: Robux coin/seed packs already added (kept by New Game)
 		counters = {}, -- quest counters, see Config.Quests (Hunt adds to them)
 		quests = {}, -- [questId] = true when the reward was claimed
 		blades = {}, -- [bladeId] = true, won from bosses (Config.Blades)

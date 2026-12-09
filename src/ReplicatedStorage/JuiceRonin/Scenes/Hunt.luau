@@ -1032,7 +1032,7 @@ function Hunt:killBoss(e)
 			self.fx:ring(e.x, e.y, 10, 90, GOLD, 0.6)
 		end
 	end
-	ctx.save()
+	ctx.save(true) -- a beaten boss / new map / new blade goes to the server now (2026-12-09)
 end
 
 function Hunt:addXp(v: number)
@@ -1704,7 +1704,7 @@ function Hunt:commit()
 	data.runs = (data.runs or 0) + 1
 	Funnels.ob(self.ctx, "huntEnd1")
 	if data.runs >= 5 then Funnels.ob(self.ctx, "hunts5") end
-	self.ctx.save()
+	self.ctx.save(true) -- the hunt's loot is saved at once (closing the game right after kept nothing before)
 end
 
 function Hunt:openResults()

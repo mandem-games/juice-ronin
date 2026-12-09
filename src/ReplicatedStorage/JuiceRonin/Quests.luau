@@ -208,7 +208,7 @@ function Quests:claim(qid: string)
 	data.money = (data.money or 0) + coins
 	data.earned = (data.earned or 0) + coins
 	data.seeds = (data.seeds or 0) + seeds
-	ctx.save()
+	ctx.save(true)
 	cache.time = -1
 	-- burst at the button (screen coords, before the list re-sorts)
 	local bx, by, bw, bh = btnRect(row)

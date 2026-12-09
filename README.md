@@ -94,6 +94,7 @@ MONETIZATION.md, DESCRIPTION.md     описание монетизации и �
 | Проверить синтаксис и собрать place-файл | `python tools/build.py` → `build/JuiceRonin.rbxlx` |
 | Тест сцены без Studio, со скриншотами | `python -X utf8 tools/shot.py tools/shots/hunt.luau` → `tools/out/shots/*.png` |
 | Тест первых 10 минут | `python -X utf8 tools/shot.py tools/shots/first10.luau` (должно напечатать `FIRST10 OK`) |
+| Тест сервера (сохранения, покупки, дыры) | `python -X utf8 tools/server_test.py tools/server/save_safety.luau` (должно напечатать `SAVE SAFETY OK`) |
 | Перерисовать все спрайты | `python tools/art.py` → `Sprites.luau` |
 | Пересобрать звуки и музыку | `python tools/sfx.py` → `tools/out/audio/*.ogg` + `SfxMap.luau` |
 | Залить скрипты в открытый Studio | `python tools/studio_sync.py`, затем `studio_mcp.py seq build/steps.json` |

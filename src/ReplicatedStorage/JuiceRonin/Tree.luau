@@ -293,7 +293,7 @@ function Tree:tryBuy(node)
 	self.fx:number(cx, cy - 12, "-" .. Font.num(cost), GOLD)
 	self:refresh(true)
 	if ctx.onTreeBuy then ctx.onTreeBuy(node, lv + 1) end
-	ctx.save()
+	ctx.save(true)
 end
 
 function Tree:showGetCoins(): boolean

@@ -5,6 +5,15 @@
 -- Trust model: the game simulation runs on the client, so the save is client-written. What the server owns:
 --   premium state (passes, boosts, tokens, owned skins, pending grants, receipts) - separate data store,
 --   data.daily (streak), and a cap on how fast data.seeds may grow (seeds are sold for Robux).
+--
+-- Save safety (2026-12-09, user: "сохранения и дыры поправь", from docs/Оценка_2026-12-09.md):
+--   * a session lock ("lock_<userId>" in the save store) is taken before loading, so a fast server hop waits up to
+--     LOCK_WAIT s for the old server's final write instead of loading stale data;
+--   * loads retry; if the save or the premium state can't be read, nothing is written for that player (the client
+--     waits on a "loading" screen and asks again) - an empty table never overwrites a real save or real purchases;
+--   * writes retry with backoff and log failures; leaving / shutdown wait for the final writes;
+--   * receipts are saved before they count, and a failed save rolls the premium state back (no double grants);
+--   * a coin/seed pack leaves the pending list only after the main save holding it was written.
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -53,8 +62,27 @@ end
 
 local cache = {}
 local lastWrite = {}
-local loaded = {}
+local loaded = {} -- [player] = true once the save was read (a missing save = new player counts as read)
 local lastSaveAt = {} -- os.clock() of the last accepted save (seed growth cap)
+local session = {} -- [player] = "loading" | "ok" | "error"
+local locked = {} -- [player] = true while this server holds the player's session lock
+local JOB = (game.JobId ~= "" and game.JobId) or "studio"
+local LOCK_WAIT = 20 -- s to wait for another server's lock before taking it over (it crashed or hangs)
+
+local function finite(x): boolean
+	return type(x) == "number" and x == x and x ~= math.huge and x ~= -math.huge
+end
+
+-- DataStore call with retries and backoff; logs every failure. Returns ok, result.
+local function retry(what: string, tries: number, fn)
+	for i = 1, tries do
+		local ok, res = pcall(fn)
+		if ok then return true, res end
+		warn(("[JuiceRonin] %s failed (%d/%d): %s"):format(what, i, tries, tostring(res)))
+		if i < tries then task.wait(math.min(8, i * 1.5)) end
+	end
+	return false, nil
+end
 
 local function today(): number
 	return math.floor(os.time() / 86400)
@@ -121,19 +149,21 @@ end)
 local prem = {} -- [player] = persisted premium table
 local premReady = {} -- [player] = true once loaded
 local seedCredit = {} -- [player] = seeds granted by the server since the last save (purchases, daily)
+local earnCredit = {} -- [player] = coins granted by the server (coin packs, daily) for the leaderboard cap
+local receiptBusy = {} -- [player] = true while a receipt is being granted + saved (one at a time)
 
 local function newPrem()
 	return { tokens = {}, owned = {}, boosts = {}, passes = {}, pending = {}, receipts = {}, receiptList = {}, nextGid = 1 }
 end
 
-local function loadPrem(player)
+-- returns true once the premium state was read (or the player has none yet). On a read failure nothing is set:
+-- premReady stays false, so savePrem never writes an empty table over real purchases and receipts wait.
+local function loadPrem(player): boolean
 	local p = nil
 	if premStore then
-		for _ = 1, 3 do
-			local ok, res = pcall(function() return premStore:GetAsync("p_" .. player.UserId) end)
-			if ok then p = res break end
-			task.wait(1)
-		end
+		local ok, res = retry("premium load " .. player.UserId, 4, function() return premStore:GetAsync("p_" .. player.UserId) end)
+		if not ok then return false end
+		p = res
 	end
 	if type(p) ~= "table" then p = newPrem() end
 	for k, v in newPrem() do
@@ -145,15 +175,21 @@ local function loadPrem(player)
 		if g.seeds then seedCredit[player] = (seedCredit[player] or 0) + g.seeds end
 	end
 	premReady[player] = true
-	return p
+	return true
 end
 
-local function savePrem(player): boolean
+local function savePrem(player, tries: number?): boolean
 	local p = prem[player]
-	if not p then return false end
+	if not (p and premReady[player]) then return false end
 	if not premStore then return true end
-	local ok = pcall(function() premStore:SetAsync("p_" .. player.UserId, p) end)
-	return ok
+	return (retry("premium save " .. player.UserId, tries or 2, function() premStore:SetAsync("p_" .. player.UserId, p) end))
+end
+
+local function deepCopy(t)
+	if type(t) ~= "table" then return t end
+	local o = {}
+	for k, v in t do o[k] = deepCopy(v) end
+	return o
 end
 
 local clubCache = {}
@@ -215,6 +251,7 @@ local function grant(player, key: string, source: string)
 				seedCredit[player] = (seedCredit[player] or 0) + item.amount
 			else
 				g.coins = Config.coinPack(cache[player] or Config.newData()) * (item.amount or 1)
+				earnCredit[player] = (earnCredit[player] or 0) + g.coins
 			end
 			table.insert(p.pending, g)
 			info.pending = g
@@ -234,20 +271,34 @@ MarketplaceService.ProcessReceipt = function(receipt)
 		warn("[JuiceRonin] unknown product", receipt.ProductId)
 		return Enum.ProductPurchaseDecision.NotProcessedYet
 	end
+	-- one receipt at a time per player: a rollback below must not erase another receipt's grant
+	local t0 = os.clock()
+	while receiptBusy[player] do
+		if os.clock() - t0 > 30 then return Enum.ProductPurchaseDecision.NotProcessedYet end
+		task.wait(0.1)
+	end
+	p = prem[player]
+	if not p then return Enum.ProductPurchaseDecision.NotProcessedYet end
 	if p.receipts[receipt.PurchaseId] then
 		return Enum.ProductPurchaseDecision.PurchaseGranted -- already granted (retry after a crash)
 	end
+	receiptBusy[player] = true
+	local backup = deepCopy(p)
+	local sc, ec = seedCredit[player], earnCredit[player]
 	local info = grant(player, key, "robux")
 	p.receipts[receipt.PurchaseId] = true
 	table.insert(p.receiptList, receipt.PurchaseId)
 	while #p.receiptList > 60 do
 		p.receipts[table.remove(p.receiptList, 1)] = nil
 	end
-	if not savePrem(player) then
-		-- could not persist: undo the receipt mark so Roblox retries later
-		p.receipts[receipt.PurchaseId] = nil
-		return Enum.ProductPurchaseDecision.NotProcessedYet
+	local saved = savePrem(player, 3)
+	if not saved then
+		-- could not persist: roll the whole grant back so Roblox's retry grants it exactly once
+		prem[player] = backup
+		seedCredit[player], earnCredit[player] = sc, ec
 	end
+	receiptBusy[player] = nil
+	if not saved then return Enum.ProductPurchaseDecision.NotProcessedYet end
 	push(player, info)
 	funnelPurchased(player)
 	return Enum.ProductPurchaseDecision.PurchaseGranted
@@ -302,7 +353,7 @@ end
 
 local function refreshPasses(player)
 	local p = prem[player]
-	if isCreator(player) then return end
+	if not p or isCreator(player) then return end
 	for key, pass in Premium.Passes do
 		if pass.id ~= 0 then
 			local ok, owns = pcall(function() return MarketplaceService:UserOwnsGamePassAsync(player.UserId, pass.id) end)
@@ -328,13 +379,20 @@ useEv.OnServerEvent:Connect(function(player, key)
 	push(player)
 end)
 
+local write -- defined in "saving"
 ackEv.OnServerEvent:Connect(function(player, gid)
 	local p = prem[player]
 	if not p or type(gid) ~= "number" then return end
 	for i, g in p.pending do
 		if g.gid == gid then
-			table.remove(p.pending, i)
-			savePrem(player)
+			-- the pack leaves the pending list only once the main save that holds it is written; otherwise it stays
+			-- and the client acks it again on the next premium push (never applied twice: data.appliedGrants)
+			local data = cache[player]
+			local applied = data and type(data.appliedGrants) == "table" and data.appliedGrants[tostring(gid)]
+			if applied and write(player, 3) then
+				table.remove(p.pending, i)
+				savePrem(player)
+			end
 			break
 		end
 	end
@@ -358,34 +416,115 @@ if devGrant then
 	end)
 end
 
-Players.PlayerAdded:Connect(function(player)
-	local p = loadPrem(player)
-	refreshPasses(player)
-	refreshClub(player)
-	if p then push(player) end
-end)
-for _, pl in Players:GetPlayers() do
-	task.spawn(function()
-		loadPrem(pl)
-		refreshPasses(pl)
-		refreshClub(pl)
-		push(pl)
+------------------------------------------------------------------ session: lock, load
+local seedAllow = {} -- [player] = seeds drops may still add (refills SEEDS_PER_MIN, see "saving")
+local boardVal = {} -- [player] = trusted all-time coins for the leaderboard (growth capped, see "saving")
+
+local function lockFree(old): boolean
+	return type(old) ~= "table" or old.free == true or old.job == JOB
+end
+
+-- take the player's session lock. Another server's lock is respected for LOCK_WAIT s (its final write), then taken.
+local function acquireLock(player): boolean
+	if not store then return true end
+	local key = "lock_" .. player.UserId
+	local deadline = os.clock() + LOCK_WAIT
+	local giveUp = deadline + 25
+	while player.Parent and os.clock() < giveUp do
+		local got = false
+		local ok, err = pcall(function()
+			store:UpdateAsync(key, function(old)
+				got = false
+				if not lockFree(old) and os.clock() < deadline then return nil end -- keep theirs, ask again
+				got = true
+				return { job = JOB, t = os.time() }
+			end)
+		end)
+		if ok and got then
+			locked[player] = true
+			return true
+		end
+		if not ok then warn("[JuiceRonin] lock " .. player.UserId .. ": " .. tostring(err)) end
+		task.wait(2)
+	end
+	return false
+end
+
+local function releaseLock(player)
+	if not (store and locked[player]) then return end
+	locked[player] = nil
+	retry("unlock " .. player.UserId, 3, function()
+		store:UpdateAsync("lock_" .. player.UserId, function(old)
+			if type(old) == "table" and old.job ~= JOB then return nil end -- someone else's by now
+			return { job = JOB, t = os.time(), free = true }
+		end)
 	end)
 end
 
------------------------------------------------------------------- load
-load.OnServerInvoke = function(player)
-	if loaded[player] then return cache[player] end
-	local data = nil
-	if store then
-		local ok, res = pcall(function() return store:GetAsync("p_" .. player.UserId) end)
-		if ok then data = res end
+local function loadSave(player)
+	if not store then return true, nil end
+	local ok, res = retry("load " .. player.UserId, 4, function() return store:GetAsync("p_" .. player.UserId) end)
+	if not ok then return false, nil end
+	return true, (type(res) == "table" and res or nil)
+end
+
+local function afterPremium(player)
+	refreshPasses(player)
+	refreshClub(player)
+	push(player)
+end
+
+-- lock, then read both stores. session = "ok" | "error" ("error": nothing is written for this player)
+local function startSession(player)
+	if session[player] == "loading" or session[player] == "ok" then return end
+	session[player] = "loading"
+	local okLock = acquireLock(player)
+	local okSave, data = false, nil
+	if okLock then okSave, data = loadSave(player) end
+	if not player.Parent then
+		releaseLock(player) -- left while loading (finish() already ran and wrote nothing)
+		return
 	end
-	if type(data) ~= "table" then data = nil end
-	cache[player] = data
-	loaded[player] = true
-	lastSaveAt[player] = os.clock()
-	return data
+	if okSave then
+		cache[player] = data
+		loaded[player] = true
+		lastSaveAt[player] = os.clock()
+		seedAllow[player] = 60
+		local e = data and tonumber(data.earned)
+		boardVal[player] = finite(e) and math.max(0, e) or 0
+	end
+	if okLock and not premReady[player] then
+		if loadPrem(player) then
+			afterPremium(player)
+		else
+			-- keep trying in the background; purchases wait (ProcessReceipt answers NotProcessedYet meanwhile)
+			task.spawn(function()
+				while player.Parent and not premReady[player] do
+					task.wait(10)
+					if player.Parent and loadPrem(player) then afterPremium(player) end
+				end
+			end)
+		end
+	end
+	session[player] = okSave and "ok" or "error"
+end
+
+Players.PlayerAdded:Connect(startSession)
+for _, pl in Players:GetPlayers() do task.spawn(startSession, pl) end
+
+-- returns data (nil = new player), "ok" | "error". On "error" the client shows a loading screen and asks again.
+load.OnServerInvoke = function(player)
+	local t0 = os.clock()
+	while session[player] == nil or session[player] == "loading" do
+		if os.clock() - t0 > 60 or not player.Parent then return nil, "error" end
+		task.wait(0.1)
+	end
+	if session[player] == "error" then
+		session[player] = nil
+		startSession(player) -- try once more right now
+	end
+	if session[player] ~= "ok" then return nil, "error" end
+	return cache[player], "ok"
 end
 
 ------------------------------------------------------------------ leaderboard (all coins ever earned)
@@ -405,9 +544,8 @@ local function decodeScore(s: number): number
 end
 
 local function pushBoard(player, force: boolean?)
-	local data = cache[player]
-	if not data then return end
-	local v = encodeScore(tonumber(data.earned) or 0)
+	if not loaded[player] then return end
+	local v = encodeScore(boardVal[player] or 0)
 	if v <= 0 then return end
 	local last = boardSent[player]
 	if last and last[1] == v then return end
@@ -482,9 +620,8 @@ boardRf.OnServerInvoke = function(player)
 	pushBoard(player, true)
 	if not board then topAt = -math.huge end -- Studio: always fresh
 	refreshTop()
-	local data = cache[player]
 	local b = badgeOf(player.UserId)
-	return { top = top, me = { userId = player.UserId, name = player.Name, value = math.floor(tonumber(data and data.earned) or 0),
+	return { top = top, me = { userId = player.UserId, name = player.Name, value = math.floor(boardVal[player] or 0),
 		vip = b.vip, club = b.club, frame = b.frame } }
 end
 
@@ -505,9 +642,10 @@ local function dailyState(player, data)
 end
 
 dailyRf.OnServerInvoke = function(player, cmd)
+	if not loaded[player] then return nil end -- save not read yet: no claim (and never a made-up save in the cache)
 	local data = cache[player]
 	if not data then
-		data = Config.newData()
+		data = Config.newData() -- a new player who has not saved yet
 		cache[player] = data
 	end
 	data.daily = data.daily or { day = 0, streak = 0 }
@@ -521,6 +659,7 @@ dailyRf.OnServerInvoke = function(player, cmd)
 	data.seeds = (tonumber(data.seeds) or 0) + seeds
 	data.earned = (tonumber(data.earned) or 0) + coins
 	seedCredit[player] = (seedCredit[player] or 0) + seeds
+	earnCredit[player] = (earnCredit[player] or 0) + coins
 	local res = dailyState(player, data)
 	res.claimed = { day = st.next, coins = coins, seeds = seeds }
 	res.daily = data.daily
@@ -528,34 +667,60 @@ dailyRf.OnServerInvoke = function(player, cmd)
 end
 
 ------------------------------------------------------------------ saving
-local SEEDS_PER_MIN = 60 -- generous cap for golden seed drops (x2 boost + VIP + cards)
+local SEEDS_PER_MIN = 60 -- generous cap for golden seed drops (x2 boost + VIP + cards); bots average ~9 a minute
+local SEED_BURST = 360 -- the drop allowance banks up to 6 minutes (a hunt's seeds arrive in one save at its end)
+local EARN_X_PER_MIN = 10 -- leaderboard: all-time coins may grow at most x10 a minute (+ server grants)
+local MAX_SAVE_BYTES = 3500000 -- DataStore limit is 4 MB
 
-local function write(player)
+-- write the cached save (only after a successful load). Returns true when it reached the store.
+function write(player, tries: number?): boolean
 	local data = cache[player]
-	if not (store and data) then return end
-	pcall(function() store:SetAsync("p_" .. player.UserId, data) end)
+	if not (loaded[player] and data) then return false end
+	if not store then return true end
 	lastWrite[player] = os.clock()
+	return (retry("save " .. player.UserId, tries or 2, function() store:SetAsync("p_" .. player.UserId, data) end))
 end
 
 saveEv.OnServerEvent:Connect(function(player, data)
 	if type(data) ~= "table" then return end
+	-- nothing is accepted before the save was read: a client that started without it can't overwrite it
+	if not loaded[player] then return end
+	local okJ, json = pcall(HttpService.JSONEncode, HttpService, data)
+	if not okJ or #json > MAX_SAVE_BYTES then
+		warn("[JuiceRonin] " .. player.Name .. " save rejected (not storable)")
+		return
+	end
+	for _, k in { "money", "seeds", "earned" } do
+		if data[k] ~= nil and not finite(data[k]) then
+			warn(("[JuiceRonin] %s save rejected (%s not finite)"):format(player.Name, k))
+			return
+		end
+	end
 	local old = cache[player]
+	local mins = (os.clock() - (lastSaveAt[player] or os.clock())) / 60
 	-- the daily streak is decided here, never by the client
 	data.daily = old and old.daily or data.daily
-	-- seeds are sold for Robux: they may only grow by drops (capped per minute) + server grants
-	if old then
-		local mins = (os.clock() - (lastSaveAt[player] or os.clock())) / 60
-		local natural = (tonumber(old.seeds) or 0) + 30 + mins * SEEDS_PER_MIN
-		local credit = seedCredit[player] or 0
-		local s = tonumber(data.seeds) or 0
-		if s > natural + credit then
-			warn(("[JuiceRonin] %s seeds %d > limit %d, clamped"):format(player.Name, s, natural + credit))
-			data.seeds = math.floor(natural + credit)
-			s = data.seeds
-		end
-		-- credit (purchases, daily) is used up only by the part of the growth drops can't explain
-		seedCredit[player] = math.max(0, credit - math.max(0, s - natural))
+	-- seeds are sold for Robux: they may only grow by drops (a refilling allowance) + server grants (purchases,
+	-- daily). The old "+30 per save" let 100 quick saves add 3000 seeds.
+	local allow = math.min(SEED_BURST, (seedAllow[player] or 0) + mins * SEEDS_PER_MIN)
+	local base = old and (tonumber(old.seeds) or 0) or 0
+	local credit = seedCredit[player] or 0
+	local sNew = tonumber(data.seeds) or 0
+	if sNew > base + allow + credit then
+		warn(("[JuiceRonin] %s seeds %d > limit %d, clamped"):format(player.Name, sNew, base + allow + credit))
+		sNew = math.floor(base + allow + credit)
+		data.seeds = sNew
 	end
+	local growth = math.max(0, sNew - base)
+	local fromDrops = math.min(growth, allow)
+	seedAllow[player] = allow - fromDrops
+	seedCredit[player] = math.max(0, credit - (growth - fromDrops))
+	-- leaderboard value: the save's data.earned, but its growth is capped (a client can write any number)
+	local prev = boardVal[player] or 0
+	local cap = math.max(prev, 10000) * EARN_X_PER_MIN ^ math.min(mins, 30) + (earnCredit[player] or 0)
+	local claimed = tonumber(data.earned) or 0
+	boardVal[player] = math.max(prev, math.min(claimed, cap))
+	earnCredit[player] = 0
 	lastSaveAt[player] = os.clock()
 	cache[player] = data
 	pushBoard(player)
@@ -564,21 +729,34 @@ saveEv.OnServerEvent:Connect(function(player, data)
 	end
 end)
 
-Players.PlayerRemoving:Connect(function(player)
+-- final writes when a player leaves (or the server closes); waits for them, then frees the session lock
+local finishing = {}
+local active = 0
+local function finish(player)
+	if finishing[player] then return end
+	finishing[player] = true
+	active += 1
 	pushBoard(player, true)
-	write(player)
-	savePrem(player)
+	local ok = true
+	if loaded[player] then ok = write(player, 5) end
+	if premReady[player] then ok = savePrem(player, 5) and ok end
 	writeBadge(player)
+	-- on a failed write the lock stays: the next server waits LOCK_WAIT s, then takes over
+	if ok then releaseLock(player) else warn("[JuiceRonin] final save of " .. player.UserId .. " failed") end
+	active -= 1
 	cache[player], lastWrite[player], loaded[player], boardSent[player] = nil, nil, nil, nil
 	prem[player], premReady[player], seedCredit[player], clubCache[player], lastSaveAt[player] = nil, nil, nil, nil, nil
 	obSent[player], fnSess[player], trackBudget[player] = nil, nil, nil
-end)
+	session[player], locked[player], seedAllow[player], boardVal[player], earnCredit[player] = nil, nil, nil, nil, nil
+	receiptBusy[player], finishing[player] = nil, nil
+end
+
+Players.PlayerRemoving:Connect(finish)
 
 game:BindToClose(function()
-	for _, p in Players:GetPlayers() do
-		pushBoard(p, true)
-		write(p)
-		savePrem(p)
-	end
-	if not STUDIO then task.wait(2) end
+	for _, p in Players:GetPlayers() do task.spawn(finish, p) end
+	if STUDIO then return end
+	local t0 = os.clock()
+	task.wait(0.5)
+	while active > 0 and os.clock() - t0 < 25 do task.wait(0.2) end
 end)

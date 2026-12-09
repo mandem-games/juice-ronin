@@ -209,7 +209,30 @@ end
 
 ------------------------------------------------------------------ save
 local remotes = ReplicatedStorage:WaitForChild("JuiceRoninRemotes")
-local data = remotes.Load:InvokeServer()
+-- Load returns (data | nil for a new player, "ok" | "error"). On "error" the server could not read the save: the game
+-- must not start with an empty one (its saves would replace the real progress), so it waits here and asks again.
+-- (2026-12-09, user: "сохранения и дыры поправь")
+local data
+do
+	local tries = 0
+	local msgCanvas = nil
+	while true do
+		local ok, res, status = pcall(remotes.Load.InvokeServer, remotes.Load)
+		if ok and status ~= "error" then
+			data = res
+			break
+		end
+		tries += 1
+		msgCanvas = msgCanvas or Canvas.new()
+		msgCanvas:clear(Canvas.OUTLINE)
+		local white, gold = Canvas.rgb(255, 255, 255), Canvas.rgb(255, 200, 58)
+		msgCanvas:text("LOADING YOUR SAVE...", W / 2, H / 2 - 22, gold, { align = "center", scale = 2 })
+		msgCanvas:text("THE SAVE SERVICE IS SLOW RIGHT NOW", W / 2, H / 2 + 4, white, { align = "center" })
+		msgCanvas:text("TRYING AGAIN (" .. tries .. ")", W / 2, H / 2 + 18, white, { align = "center" })
+		pcall(msgCanvas.present, msgCanvas, image)
+		task.wait(math.min(10, 2 + tries))
+	end
+end
 if type(data) ~= "table" or data.v ~= Config.SAVE_VERSION then
 	data = Config.newData()
 end
@@ -279,6 +302,7 @@ local timeOffset = 0
 data.appliedGrants = data.appliedGrants or {}
 local function applyState(st)
 	if type(st) ~= "table" then return end
+	data.appliedGrants = data.appliedGrants or {}
 	local pr = ctx.premium
 	pr.passes, pr.boosts, pr.tokens, pr.owned = st.passes or {}, st.boosts or {}, st.tokens or {}, st.owned or {}
 	pr.club = st.club == true
