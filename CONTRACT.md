@@ -475,3 +475,10 @@ Test: `tools/shots/funnels.luau` (FUNNELS OK). Studio Play: server log `[JuiceRo
   70-82 s; map 2 18-23 s -> 41-63 s; 1st boss 2:20-2:32 (hunt 3) -> 3:22 (hunt 2); 2nd boss 6:33-7:44 -> 7:40-7:47;
   time hunting until the 2nd boss 60% -> 75%; buys per map 1 visit 7-11 -> 8-10. Maps 3-5 hunts 17-32 s -> 33-86 s.
   Not matched: the first map 2 visit buys 27-32 and the next ones 2-19 (table: 16, 19). Whole game ~3 h 15 min.
+
+## Early hunts switched to variant A (2026-12-10, user: "теперь сделай а вариант") — binding, replaces C as live
+- Both variants live in `Config.EARLY_VARIANTS`; `Config.EARLY_VARIANT = "A"` picks one (set "C" to go back).
+- A: extra max stamina only (maps 1-5: +22 +28 +20 +12 +6), no quota change, no price markup, map 2 boss HP 4000.
+- Bot (3 seeds), before both -> A: hunts before map 3 10-12 -> 6; map 1 hunt 24-37 s -> 46-61 s (table A: 43-61);
+  map 2 18-23 s -> 31-48 s (table: 30-42); 1st boss 2:31 (hunt 2; table 2:44); 2nd boss 6:33-7:44 -> 6:07-7:02;
+  time hunting until the 2nd boss 60% -> 71%; buys per map 1 visit 7-11 -> 16-17 (table 14-19). Whole game ~3 h 05 min.

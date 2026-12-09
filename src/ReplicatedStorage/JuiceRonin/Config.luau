@@ -245,17 +245,29 @@ Config.LATE_BOSS_HP = { [6] = 1.1e8, [7] = 2.5e9, [8] = 6.6e9, [9] = 3e11, [10] 
 	[21] = 3e25, [22] = 9e26 }
 for m, k in Config.LATE_QUOTA do Config.Maps[m].quota *= k end
 
--- Longer early hunts, variant C (2026-12-10, user picked "C" from a table: Now / A / C). Goal vs now: hunts on maps 1-2
--- ~3x longer (map 1 ~80 s), half as many hunts before map 3, about the same time to the 2nd boss, more of it spent
--- hunting (~70%), and the same 5-9 tree buys per stand visit (A had 14-19). Levers: extra max stamina on the early maps
--- (added to the base, so "+2 max stamina" nodes still read true), a bigger quota on maps 1-2, and cheap tree prices
--- cost up to EARLY_COST times more, so the bigger hauls buy the same number of levels. The markup is on the price, not
--- the node: full below EARLY_COST_FROM coins, fading to none at EARLY_COST_TO (map 3 prices), so map 3+ pace stays.
-Config.EARLY_STAMINA = { [1] = 45, [2] = 55, [3] = 40, [4] = 25, [5] = 12 }
-Config.EARLY_QUOTA = { [1] = 1.9, [2] = 1.0, [5] = 1.8 }
-Config.EARLY_COST, Config.EARLY_COST_FROM, Config.EARLY_COST_TO = 3, 500, 2e4
-for m, k in Config.EARLY_QUOTA do Config.Maps[m].quota *= k end
-Config.Maps[2].bossHp = 2600 -- was 4000: with fewer, bigger buys the bot needed 5 hunts of chipping (2nd boss ~25% later)
+-- Longer early hunts (2026-12-10). The user sent a table "Now / A / C" (metrics of maps 1-2), picked "C", then asked
+-- for "A" ("теперь сделай а вариант"). Both are kept here; EARLY_VARIANT picks the live one.
+--  A: hunts ~2x longer (map 1 43-61 s, map 2 30-42 s), half as many hunts before map 3, bosses 1-2 come ~20-25% sooner,
+--     ~58% of the time hunting, more buys per visit (14-19 on map 1). Lever: extra stamina only.
+--  C: hunts ~3x longer (map 1 ~80 s), half as many hunts, 2nd boss at about the same time, ~70% hunting, the same 5-9
+--     buys per visit. Levers: extra stamina, bigger quota, cheap prices marked up.
+-- stamina: added to the base max stamina in Hunt:recalc (so "+2 max stamina" node texts stay true), fading over maps 3-5
+-- so there is no cliff at map 3. quota: x per map. cost: Config.nodeCost marks prices up x`cost` below `costFrom`
+-- coins, fading to none at `costTo` (map 1 prices only). boss2: map 2 boss HP (base 4000).
+Config.EARLY_VARIANTS = {
+	A = { stamina = { [1] = 22, [2] = 28, [3] = 20, [4] = 12, [5] = 6 }, quota = {}, cost = 1, costFrom = 500, costTo = 2e4,
+		boss2 = 4000 },
+	C = { stamina = { [1] = 45, [2] = 55, [3] = 40, [4] = 25, [5] = 12 }, quota = { [1] = 1.9, [5] = 1.8 }, cost = 3,
+		costFrom = 500, costTo = 2e4, boss2 = 2600 },
+}
+Config.EARLY_VARIANT = "A"
+do
+	local v = Config.EARLY_VARIANTS[Config.EARLY_VARIANT]
+	Config.EARLY_STAMINA = v.stamina
+	Config.EARLY_COST, Config.EARLY_COST_FROM, Config.EARLY_COST_TO = v.cost, v.costFrom, v.costTo
+	for m, k in v.quota do Config.Maps[m].quota *= k end
+	Config.Maps[2].bossHp = v.boss2
+end
 for m, hp in Config.LATE_BOSS_HP do Config.Maps[m].bossHp = hp end
 
 
