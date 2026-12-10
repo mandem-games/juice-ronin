@@ -327,17 +327,21 @@ function Hunt:enter(params)
 	self.grace = 1
 	self.xp, self.xpNeed, self.starOut = 0, Config.Base.xpToStar, false
 	self.progress = 0
-	self.bossDone = ctx.data.bosses[map] == true
-	self.bossWas = self.bossDone
+	-- repeat bosses (2026-12-11): a big fruit comes at every filled quota; bossDone = this round's boss is beaten (it is
+	-- reset at once for the next round), beaten = the map's first win is in (data.bosses), round = bosses this hunt
+	self.bossDone = false
+	self.beaten = ctx.data.bosses[map] == true
+	self.round = 0
+	self.quota = self.beaten and self.mapDef.quota0 or self.mapDef.quota
 	self.bossSpawned, self.bossDelay, self.boss = false, -1, nil
 	-- the boss quota and a fled boss's HP carry over between hunts on this map until its boss is beaten
 	-- (data.quota / data.bossLeft, string map keys; saved in commit, cleared in killBoss and on rebirth)
 	ctx.data.quota = ctx.data.quota or {}
 	ctx.data.bossLeft = ctx.data.bossLeft or {}
 	self.bossBack = false
-	if not self.bossDone then
-		self.progress = min(self.mapDef.quota, tonumber(ctx.data.quota[tostring(map)]) or 0)
-		if self.progress >= self.mapDef.quota then
+	if not self.beaten then
+		self.progress = min(self.quota, tonumber(ctx.data.quota[tostring(map)]) or 0)
+		if self.progress >= self.quota then
 			self.bossSpawned, self.bossBack = true, true -- spawns 2.5 s after landing
 		end
 	end
@@ -790,8 +794,14 @@ function Hunt:spawnBoss()
 	e.r = max(e.sprite.w, e.sprite.h) * 1.5
 	e.hp = self.mapDef.bossHp
 	e.maxHp = e.hp
-	local left = tonumber(self.ctx.data.bossLeft and self.ctx.data.bossLeft[tostring(self.map)])
-	if left and left > 0 and left < 1 then e.hp = max(1, floor(e.maxHp * left + 0.5)) end
+	if self.round > 0 or self.beaten then
+		-- a repeat boss: tougher with every one beaten this hunt
+		e.hp = self.mapDef.bossHp * Config.REPEAT_HP ^ self.round
+		e.maxHp = e.hp
+	else
+		local left = tonumber(self.ctx.data.bossLeft and self.ctx.data.bossLeft[tostring(self.map)])
+		if left and left > 0 and left < 1 then e.hp = max(1, floor(e.maxHp * left + 0.5)) end
+	end
 	if self.firstBoss then
 		self.stamina = min(self.s.maxStamina, self.stamina + FIRST_BOSS_STAMINA) -- the bar stays readable (no 17/12)
 		self:floatText(self.p.x, self.p.y - 24, "+" .. FIRST_BOSS_STAMINA .. " STAMINA", GREEN, { big = true, life = 1.2, vy = -14 })
@@ -1098,8 +1108,8 @@ function Hunt:kill(e)
 	end
 	if not self.bossSpawned and not self.bossDone then
 		self.progress += def.value * (e.giant and GIANT_LOOT or 1)
-		if self.progress >= self.mapDef.quota then
-			self.progress = self.mapDef.quota
+		if self.progress >= self.quota then
+			self.progress = self.quota
 			self.bossSpawned = true
 			self.bossDelay = 1.6
 			self:banner("BIG FRUIT INCOMING!", RED, 1.6)
@@ -1140,7 +1150,8 @@ function Hunt:killBoss(e)
 	self.fx:ring(e.x, e.y, 8, 70, WHITE, 0.45)
 	self:addStain(e.x - 14, e.y + 10, c, 2)
 	self:addStain(e.x + 16, e.y + 4, self:jc(e.def, 2), 2)
-	self:banner("BIG FRUIT DEFEATED!", COIN, 2.2)
+	local first = not data.bosses[map]
+	self:banner(first and "BIG FRUIT DEFEATED!" or ("BIG FRUIT x" .. (self.round + 1) .. " DEFEATED!"), COIN, 2.2)
 	ctx.sfx("bosskill")
 	ctx.music("hunt")
 	data.bosses[map] = true
@@ -1152,11 +1163,14 @@ function Hunt:killBoss(e)
 	-- best map ever opened survives rebirth (quests "OPEN MAP" read it)
 	data.bestMap = max(data.bestMap or 1, data.unlocked)
 	-- rebirth coin multiplier counts on every coin gain, the boss reward too (bottles get it via moneyBonus)
-	local reward = floor(self.mapDef.reward * (self.s.coinMult or 1) * (self.s.rebirthCoins or 1))
+	-- a repeat boss pays REPEAT_REWARD of the map reward, times its HP growth
+	local share = (first and self.round == 0) and 1 or Config.REPEAT_REWARD * Config.REPEAT_HP ^ self.round
+	local reward = floor(self.mapDef.reward * share * (self.s.coinMult or 1) * (self.s.rebirthCoins or 1))
 	data.money = (data.money or 0) + reward
 	data.earned = (data.earned or 0) + reward -- leaderboard counts every coin earned
-	self.bossReward = reward
+	self.bossReward = (self.bossReward or 0) + reward
 	self.bossKilled = true
+	if not first then self:floatText(e.x, e.y - 44, "+" .. Font.num(reward), COIN, { big = true, life = 1.4, vy = -16 }) end
 	self:addLoot(e.def.id, 10)
 	self:floatText(e.x, e.y - 30, "+10 " .. self.upName[e.def.id], COIN, { big = true, life = 1.4, vy = -16 })
 	self:count("bosses", 1)
@@ -1175,6 +1189,13 @@ function Hunt:killBoss(e)
 		end
 	end
 	ctx.save(true) -- a beaten boss / new map / new blade goes to the server now (2026-12-09)
+	-- next round: the quota starts over (one hunt's worth) and calls a tougher big fruit
+	self.round += 1
+	self.beaten = true
+	self.firstBoss = false
+	self.bossDone, self.bossSpawned, self.bossDelay = false, false, -1
+	self.progress = 0
+	self.quota = self.mapDef.quota0
 end
 
 function Hunt:addXp(v: number)
@@ -1771,7 +1792,7 @@ function Hunt:offerHook(): string?
 	end
 	if self.bossSpawned and not self.bossDone then return "BIG FRUIT IS COMING!" end
 	if not self.bossDone then
-		local q = self.progress / self.mapDef.quota
+		local q = self.progress / self.quota
 		if q >= 0.5 then return "BOSS QUOTA " .. floor(q * 100) .. "%!" end
 	end
 	return nil
@@ -1837,7 +1858,7 @@ function Hunt:commit()
 	data.seeds = (data.seeds or 0) + self.seeds
 	data.quota, data.bossLeft = data.quota or {}, data.bossLeft or {}
 	local mk = tostring(self.map)
-	if self.bossDone then
+	if data.bosses[self.map] then -- beaten maps keep nothing: repeat bosses start over every hunt
 		data.quota[mk], data.bossLeft[mk] = nil, nil
 	else
 		data.quota[mk] = self.progress > 0 and self.progress or nil
@@ -2016,7 +2037,8 @@ function Hunt:autoShown(): boolean
 	return not self.tut or (self.s.autoHunt and true or false)
 end
 function Hunt:canSummon(): boolean
-	return not self.tut and self.state == "play" and self.p.landed and not self.boss and self.bossDelay <= 0 and not self.bossKilled
+	-- repeat bosses (2026-12-11): summoning works after a boss falls too, it calls the next, tougher one
+	return not self.tut and self.state == "play" and self.p.landed and not self.boss and self.bossDelay <= 0 and not self.bossSpawned
 end
 function Hunt:summonLabel(): (string, string?)
 	-- label, right part (nil = robux price)
@@ -2036,7 +2058,7 @@ function Hunt:summonRect(): (number, number, number, number)
 end
 function Hunt:summonNow()
 	if not self:canSummon() then return end
-	if not self.bossDone then self.progress = self.mapDef.quota end
+	self.progress = self.quota
 	self.bossSpawned = true
 	self.bossDelay = 1.2
 	self:banner("BIG FRUIT SUMMONED!", RED, 1.2)
@@ -3201,15 +3223,13 @@ function Hunt:drawHud(c)
 	end
 	-- quota (bottom center)
 	local qy = H - 12
-	if self.bossWas then
-		c:text("BOSS DEFEATED", W / 2, qy, hex(0xA8F088), T_C)
-	elseif self.boss or (self.bossSpawned and not self.bossDone) then
+	if self.boss or self.bossSpawned then
 		if floor(self.rt * 4) % 2 == 0 then c:text("BIG FRUIT!", W / 2, qy, RED, T_C) end
-	elseif self.bossDone then
-		c:text("BOSS DEFEATED", W / 2, qy, hex(0xA8F088), T_C)
 	else
-		local q = self.progress / self.mapDef.quota
+		local q = self.progress / self.quota
 		local gx = W / 2 - 57
+		-- repeat bosses: the round of the next big fruit, left of the dots ("x2" = the 2nd one this hunt)
+		if self.round > 0 then c:text("x" .. (self.round + 1), gx - 4, qy, COIN, T_R) end
 		for k = 1, 3 do
 			local dxp = gx + (k - 1) * 10 + 4
 			c:disc(dxp, qy + 5, 4, OUT)

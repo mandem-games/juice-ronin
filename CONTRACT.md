@@ -497,8 +497,20 @@ Test: `tools/shots/funnels.luau` (FUNNELS OK). Studio Play: server log `[JuiceRo
   tutorial hunt), every 9 s -> 2.5 s, 2 + 1 per 30 s alive (first hunts: 1 + 1 per 45 s). They creep after the samurai;
   a bite = -8% max stamina, combo lost, 1 s safe, the fruit is knocked back and dazed 1.6 s. Cut them: combo +1, no loot.
 - The boss still comes at the quota (quota carries over), which the bot reaches at ~1.5-2.5 min on maps 1-5.
+  Since 2026-12-11 it comes again after every win: see "Repeat bosses".
 - Stand: the sale plays normally for 1.5 s, then speeds up to x4 while fruit/bottles are left (`Shop.ff`).
 - Late bosses x2 HP (`Config.LATE_BOSS_LONG`): more power stars per hunt made late builds kill them in 1-10 s.
 - Bot (tools/shots/progression.luau, now cuts nearby rotten fruit first): hunts map 1 60-130 s, maps 5-6 ~130 s, late
   3-4.5 min; stand 2-9 s; 2nd boss ~7:30; maps 6-22 2-4 hunts; whole game ~3 h (53 hunts, was ~95). Test:
   tools/shots/long_hunt.luau (LONG HUNT OK).
+
+## Repeat bosses (2026-12-11, user: "чтобы всегда босс спавнился, даже после смерти, но просто после 1 победы карта открывалась") — binding
+- Why: hunts still felt short; a boss at every filled quota keeps a goal in front of the player, and BOSS / ONE MORE TRY
+  for Robux make sense on beaten maps too.
+- Every filled quota calls a big fruit, on beaten maps too. Only the first win of a map opens the next map, gives the
+  blade and the full map reward. Round k (k = bosses already beaten this hunt, `Hunt.round`) has bossHp x 1.5^k and pays
+  0.5 x 1.5^k of the map reward (`Config.REPEAT_HP`, `Config.REPEAT_REWARD`); its banner reads "BIG FRUIT xN DEFEATED!".
+- Repeat quota = `mapDef.quota0` (one hunt's worth, before LATE_QUOTA). It starts over each round and each hunt; quota
+  and fled-boss HP carry over only until the map's first win. HUD shows "x2" left of the quota dots.
+- BOSS (summon) is open after a boss falls too (`canSummon` only waits while a boss is coming or up).
+- Bot: whole game ~175-180 min, 52-55 hunts (unchanged pacing). Test: tools/shots/long_hunt.luau.

@@ -124,7 +124,7 @@ local function hunt(map)
 	local bossLeft = (sc.boss and not sc.boss.dead) and (sc.boss.hp / sc.boss.maxHp) or nil
 	local loot = 0
 	for _, c in sc.loot do loot += c end
-	local out = { t = n / 30, loot = loot, q = sc.progress / sc.mapDef.quota, bossSeen = bossSeen,
+	local out = { t = n / 30, loot = loot, q = sc.progress / sc.quota, bossSeen = bossSeen,
 		killed = sc.bossKilled, bossLeft = bossLeft, qT = bossSeen and bossT0 or -1, bT = bossSeen and (bossLast - bossT0) or 0, seeds = sc.seeds, cards = 0, soh = sc.s.staminaOnHit, soha = sc.s.staminaOnHitAmount, stEnd = sc.stamina, hits = sc.hits }
 	sc:exit()
 	return out

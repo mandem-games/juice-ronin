@@ -243,7 +243,13 @@ Config.LATE_QUOTA = { [6] = 12, [7] = 20, [8] = 10, [9] = 40, [10] = 28, [11] = 
 Config.LATE_BOSS_HP = { [6] = 1.1e8, [7] = 2.5e9, [8] = 6.6e9, [9] = 3e11, [10] = 2.4e12, [11] = 5e13, [12] = 3e14,
 	[13] = 1.4e15, [14] = 1e16, [15] = 2.2e17, [16] = 2e18, [17] = 2.4e19, [18] = 3.6e21, [19] = 2.3e22, [20] = 1.4e24,
 	[21] = 3e25, [22] = 9e26 }
+for _, map in Config.Maps do map.quota0 = map.quota end -- one hunt's worth: the quota of the repeat bosses
 for m, k in Config.LATE_QUOTA do Config.Maps[m].quota *= k end
+-- Repeat bosses (2026-12-11, user: "чтобы всегда босс спавнился, даже после смерти, но просто после 1 победы карта
+-- открывалась"): every filled quota calls the big fruit again, on beaten maps too. The first win opens the next map and
+-- gives the blade; each later boss in the same hunt has REPEAT_HP x more HP and pays REPEAT_REWARD of the map reward
+-- times that growth. The repeat quota is quota0 (one hunt's worth, before LATE_QUOTA).
+Config.REPEAT_HP, Config.REPEAT_REWARD = 1.5, 0.5
 
 -- (2026-12-10: the early-hunt variants A / C were replaced by the long hunts in Scenes/Hunt.luau: slow ramping drain,
 -- combo refunds, fruits opening by the clock, rotten fruits. See CONTRACT.md -> Long hunts.)

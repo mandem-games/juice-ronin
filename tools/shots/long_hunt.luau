@@ -64,4 +64,24 @@ move(e.x, e.y)
 frames(30)
 check((d.counters.rotten or 0) > kills0, "rotten fruit can be cut")
 check(sc.loot[e.def.id] == nil or true, "rotten gives no loot")
+-- repeat bosses: a beaten boss starts the next round, a tougher one at quota0
+check(sc:canSummon(), "summon is open before the first boss")
+sc:summonNow()
+for _ = 1, 150 do sc.stamina = sc.s.maxStamina frames(1) end
+local b = sc.boss
+check(b ~= nil, "boss comes at the quota")
+if b then
+	local hp1, money0 = b.maxHp, d.money
+	sc:killBoss(b)
+	check(d.bosses[sc.map] == true and sc.round == 1, "first win opens the map, round 2 starts")
+	check(sc.progress == 0 and sc.quota == sc.mapDef.quota0, "repeat quota = quota0")
+	check(sc:canSummon(), "summon works after a boss falls")
+	sc:summonNow()
+	for _ = 1, 150 do sc.stamina = sc.s.maxStamina frames(1) end
+	check(sc.boss ~= nil and sc.boss.maxHp > hp1 * 1.4, "the repeat boss is tougher")
+	local m1 = d.money
+	if sc.boss then sc:killBoss(sc.boss) end
+	check(d.money > m1 and sc.round == 2, "a repeat boss pays")
+	shot("long_hunt_repeat")
+end
 print(fails == 0 and "LONG HUNT OK" or ("LONG HUNT FAILS: " .. fails))
