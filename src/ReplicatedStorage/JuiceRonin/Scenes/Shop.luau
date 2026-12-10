@@ -1671,10 +1671,16 @@ function Shop:update(dt, input)
 	end
 	if #intro == 0 then self.hidden = 0 end
 
-	self:juice(dt)
+	-- fast-forward (2026-12-10, long hunts bring 3-5x the fruit): the sale plays at normal speed for 1.5 s, then speeds up
+	-- to x4 while fruit, bottles or throws are left, so a visit's sale takes a few seconds instead of half a minute
+	local busy = (self.stockTotal or 0) > 0 or #self.bottles > 0 or #self.flying > 0 or #self.ready > 0
+	self.ffT = busy and (self.ffT or 0) + dt or 0
+	local ff = 1 + 3 * math.clamp((self.ffT - 1.5) / 1.5, 0, 1)
+	self.ff = ff
+	self:juice(dt * ff)
 
 	self:rankKinds()
-	self:updateStand(dt)
+	self:updateStand(dt * ff)
 
 	-- timers
 	for i = 1, NPEG do

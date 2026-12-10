@@ -482,3 +482,23 @@ Test: `tools/shots/funnels.luau` (FUNNELS OK). Studio Play: server log `[JuiceRo
 - Bot (3 seeds), before both -> A: hunts before map 3 10-12 -> 6; map 1 hunt 24-37 s -> 46-61 s (table A: 43-61);
   map 2 18-23 s -> 31-48 s (table: 30-42); 1st boss 2:31 (hunt 2; table 2:44); 2nd boss 6:33-7:44 -> 6:07-7:02;
   time hunting until the 2nd boss 60% -> 71%; buys per map 1 visit 7-11 -> 16-17 (table 14-19). Whole game ~3 h 05 min.
+
+## Long hunts: combo, fruits by the clock, rotten fruits (2026-12-10, a friend's proposal; user: "сделай все идеи") — binding, replaces the early variants A / C
+- Why: every ~20 s the hunt threw the player back to the stand to watch bottles; the hunt should be the long, growing
+  part (like Vampire Survivors / Brotato), the stand a short break. First hunt of a new player 1-2 min.
+- Stamina drains slowly and faster with the clock: `Hunt:drainRate()` = map drain x 0.4 x (1 + ht / 60) (first 3
+  hunts: / 100, +18 max stamina), x1.5 with a boss up. `ht` = seconds of play since landing (drafts pause it).
+- Combo: kills less than 2.2 s apart. Each kill gives back 0.6 s of the current drain (full from x10), Second Wind and
+  combo share one cap (`windCap`): at most 75% of the drain, banked up to 4 s, so every hunt still ends. Marks at
+  x10/25/50/100... HUD: "x12 COMBO" + window bar under the hunt clock (under the boss bar while a boss is up).
+- Fruits by the clock: the map's open fruits unlock weakest first, one every 18 s ("NEW: LEMONS"); spawning speeds up
+  x(1 + ht / 30) up to x3. Orchard (`spawn` node, id kept) is now "Ripe Orchard": +12% coins per fruit (moneyBonus).
+- Rotten fruits (kind "rotten", `Art.rotten` recolor of the toughest open fruit, HP x1.5 of it): from 25 s (45 s in the
+  tutorial hunt), every 9 s -> 2.5 s, 2 + 1 per 30 s alive (first hunts: 1 + 1 per 45 s). They creep after the samurai;
+  a bite = -8% max stamina, combo lost, 1 s safe, the fruit is knocked back and dazed 1.6 s. Cut them: combo +1, no loot.
+- The boss still comes at the quota (quota carries over), which the bot reaches at ~1.5-2.5 min on maps 1-5.
+- Stand: the sale plays normally for 1.5 s, then speeds up to x4 while fruit/bottles are left (`Shop.ff`).
+- Late bosses x2 HP (`Config.LATE_BOSS_LONG`): more power stars per hunt made late builds kill them in 1-10 s.
+- Bot (tools/shots/progression.luau, now cuts nearby rotten fruit first): hunts map 1 60-130 s, maps 5-6 ~130 s, late
+  3-4.5 min; stand 2-9 s; 2nd boss ~7:30; maps 6-22 2-4 hunts; whole game ~3 h (53 hunts, was ~95). Test:
+  tools/shots/long_hunt.luau (LONG HUNT OK).

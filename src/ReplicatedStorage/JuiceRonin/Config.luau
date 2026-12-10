@@ -245,30 +245,11 @@ Config.LATE_BOSS_HP = { [6] = 1.1e8, [7] = 2.5e9, [8] = 6.6e9, [9] = 3e11, [10] 
 	[21] = 3e25, [22] = 9e26 }
 for m, k in Config.LATE_QUOTA do Config.Maps[m].quota *= k end
 
--- Longer early hunts (2026-12-10). The user sent a table "Now / A / C" (metrics of maps 1-2), picked "C", then asked
--- for "A" ("теперь сделай а вариант"). Both are kept here; EARLY_VARIANT picks the live one.
---  A: hunts ~2x longer (map 1 43-61 s, map 2 30-42 s), half as many hunts before map 3, bosses 1-2 come ~20-25% sooner,
---     ~58% of the time hunting, more buys per visit (14-19 on map 1). Lever: extra stamina only.
---  C: hunts ~3x longer (map 1 ~80 s), half as many hunts, 2nd boss at about the same time, ~70% hunting, the same 5-9
---     buys per visit. Levers: extra stamina, bigger quota, cheap prices marked up.
--- stamina: added to the base max stamina in Hunt:recalc (so "+2 max stamina" node texts stay true), fading over maps 3-5
--- so there is no cliff at map 3. quota: x per map. cost: Config.nodeCost marks prices up x`cost` below `costFrom`
--- coins, fading to none at `costTo` (map 1 prices only). boss2: map 2 boss HP (base 4000).
-Config.EARLY_VARIANTS = {
-	A = { stamina = { [1] = 22, [2] = 28, [3] = 20, [4] = 12, [5] = 6 }, quota = {}, cost = 1, costFrom = 500, costTo = 2e4,
-		boss2 = 4000 },
-	C = { stamina = { [1] = 45, [2] = 55, [3] = 40, [4] = 25, [5] = 12 }, quota = { [1] = 1.9, [5] = 1.8 }, cost = 3,
-		costFrom = 500, costTo = 2e4, boss2 = 2600 },
-}
-Config.EARLY_VARIANT = "A"
-do
-	local v = Config.EARLY_VARIANTS[Config.EARLY_VARIANT]
-	Config.EARLY_STAMINA = v.stamina
-	Config.EARLY_COST, Config.EARLY_COST_FROM, Config.EARLY_COST_TO = v.cost, v.costFrom, v.costTo
-	for m, k in v.quota do Config.Maps[m].quota *= k end
-	Config.Maps[2].bossHp = v.boss2
-end
-for m, hp in Config.LATE_BOSS_HP do Config.Maps[m].bossHp = hp end
+-- (2026-12-10: the early-hunt variants A / C were replaced by the long hunts in Scenes/Hunt.luau: slow ramping drain,
+-- combo refunds, fruits opening by the clock, rotten fruits. See CONTRACT.md -> Long hunts.)
+-- long hunts (2026-12-10): more power stars per hunt make late builds stronger, bosses died in 1-10 s -> HP x2
+Config.LATE_BOSS_LONG = 2
+for m, hp in Config.LATE_BOSS_HP do Config.Maps[m].bossHp = hp * Config.LATE_BOSS_LONG end
 
 
 ------------------------------------------------------------------ base hunt stats (before tree/cards)
@@ -329,8 +310,9 @@ Config.Tree = {
 		stat = "clones", per = 1, icon = "clone", desc = "+{v} shadow twins." },
 
 	-- ORCHARD (right)
-	{ id = "spawn", name = "Orchard", branch = "orchard", x = 1, y = 0, parent = "root", max = 12, cost = 18, growth = 1.6,
-		stat = "spawnRate", per = 0.12, pct = true, icon = "tree", desc = "+{v} fruit spawn rate." },
+	-- 2026-12-10 (long hunts): the hunt clock speeds spawning up now, so Orchard pays more per fruit instead of +12% spawns
+	{ id = "spawn", name = "Ripe Orchard", branch = "orchard", x = 1, y = 0, parent = "root", max = 12, cost = 18, growth = 1.6,
+		stat = "moneyBonus", per = 0.12, pct = true, icon = "coin", desc = "+{v} coins for every fruit sold." },
 	{ id = "cherry", name = "Cherry Grove", branch = "orchard", x = 2, y = 0, parent = "spawn", max = 5, cost = 60, growth = 1.9,
 		unlock = "cherry", stat = "w_cherry", per = 0.3, pct = true, icon = "cherry", desc = "More Cherries (10 coins). +{v} cherries." },
 	{ id = "grapes", name = "Grape Vines", branch = "orchard", x = 3, y = 0, parent = "cherry", max = 5, cost = 220, growth = 1.9,
@@ -613,10 +595,7 @@ Config.TreeIndex = {}
 for _, n in Config.Tree do Config.TreeIndex[n.id] = n end
 
 function Config.nodeCost(node, level: number): number
-	local raw = node.cost * node.growth ^ level
-	local a, b = Config.EARLY_COST_FROM, Config.EARLY_COST_TO
-	local f = raw <= a and 1 or (raw >= b and 0 or 1 - math.log(raw / a) / math.log(b / a))
-	return math.floor(raw * (1 + (Config.EARLY_COST - 1) * f) + 0.5) -- stays rising: the fade is slower than the price
+	return math.floor(node.cost * node.growth ^ level + 0.5)
 end
 
 ------------------------------------------------------------------ juice stand (was pachinko)

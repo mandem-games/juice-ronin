@@ -1,7 +1,7 @@
 -- Progression bot: a fresh save played map 1..LOOP_MAXMAP by a simple bot (hunt -> stand -> tree, cheapest useful node
 -- first). Prints one row per hunt and "map N boss after K hunts on it, total ..., boss fight S s" per map.
--- Pacing check for the late game (Config.LATE_QUOTA / LATE_BOSS_HP, 2026-12-09): maps 6-8 ~3 hunts, 9-12 ~4-5,
--- 13-17 ~5, 18-22 ~6, whole game ~3 h of hunting; boss fight (summed over hunts) mostly 10-40 s.
+-- Pacing since the long hunts (2026-12-10, CONTRACT.md -> Long hunts): hunts 1-4.5 min, maps 6-22 2-4 hunts each,
+-- whole game ~3 h; boss fight (summed over hunts) mostly 10-40 s. The bot cuts rotten fruit near the samurai first.
 -- Run: python -I -X utf8 tools/shot.py tools/shots/progression.luau  (~10 s per 10 maps). Change LOOP_SEED for spread.
 -- balance22.luau is the older one-shot checker (arrival budget = 3 x rewards); it ignores farming and the quota carry-over.
 LOOP_POLICY='cheap' LOOP_CS=380 LOOP_MAXMAP=22 LOOP_CAP=240 LOOP_SEED=11 LOOP_MAXHUNTS=25
@@ -88,6 +88,11 @@ local function hunt(map)
 				if not e.dead and e.kind == "item" then
 					local travel = math.sqrt((e.x - cx) ^ 2 + (e.y - cy) ^ 2) / CS
 					local v = 1e12 / (travel + 0.3)
+					if v > bs then best, bs = e, v end
+				elseif not e.dead and e.kind == "rotten" and (e.x - sc.p.x) ^ 2 + (e.y - sc.p.y) ^ 2 < 75 * 75 then
+					-- long hunts: a rotten fruit close to the samurai gets cut first (a player would)
+					local travel = math.sqrt((e.x - cx) ^ 2 + (e.y - cy) ^ 2) / CS
+					local v = 1e11 / (travel + 0.3)
 					if v > bs then best, bs = e, v end
 				elseif not e.dead and e.kind == "fruit" then
 					local v = 0

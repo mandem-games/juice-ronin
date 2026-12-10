@@ -49,12 +49,30 @@ local MAX_CONTINUES = 3
 local CONTINUE_STAMINA = 5
 -- First 10 minutes (2026-12-09 evaluation, user picked "First 10 minutes"; funnel: 20% left during the first hunt,
 -- 37 -> 5 between the second hunt and the first boss):
-local NEWBIE_RUNS, NEWBIE_STAMINA = 3, 10 -- the first 3 hunts get +10 max stamina (the first one was a 13.5 s timer)
+local NEWBIE_RUNS, NEWBIE_STAMINA = 3, 18 -- the first 3 hunts: +18 max stamina and a slower drain ramp (NEWBIE_RAMP)
+local NEWBIE_RAMP = 100 -- long hunts: the first hunts should last 1.5-2 min (friend's proposal, 2026-12-10)
 local OFFER_MIN_RUNS = 3 -- the Robux ONE MORE TRY offer: not before the 4th hunt, never in the tutorial, only with a reason
 local FIRST_BOSS_STAMINA = 8 -- until the first boss ever is beaten: +8 stamina when it appears, no x1.5 drain
 local FREE_STAR_RUN, FREE_STAR_T = 1, 5
 -- Second Wind refund cap: at most this share of the stamina drain comes back (net drain >= 50%), banked up to 4 s of it
 local WIND_SHARE, WIND_BANK = 0.5, 4 -- second hunt (runs == 1) without Power Star: a free star 5 s after landing
+-- Long hunts (2026-12-10, a friend's proposal, user: "сделай все идеи"): stamina drains slowly but faster and faster,
+-- kills in a row (combo) give stamina back, a map's fruits open weakest first as the clock runs, spawns speed up, and
+-- rotten fruits hunt the samurai and bite off stamina. ht = seconds of play since landing (drafts pause it).
+local DRAIN_K, DRAIN_RAMP = 0.4, 60 -- drain = map drain * DRAIN_K * (1 + ht / DRAIN_RAMP)
+local COMBO_WINDOW = 2.2 -- seconds between kills that keep the combo
+local COMBO_FULL = 10 -- from this combo a kill refunds the full COMBO_PER_KILL
+local COMBO_PER_KILL = 0.6 -- seconds of the current drain a kill gives back at full combo
+local REFUND_SHARE, REFUND_BANK = 0.75, 4 -- combo + Second Wind give back at most 75% of the drain, banked up to 4 s
+local COMBO_MARKS = { [10] = true, [25] = true, [50] = true, [100] = true, [200] = true, [400] = true, [800] = true }
+local SPAWN_RAMP, SPAWN_MAX = 30, 3 -- spawning x(1 + ht / 30), up to x3
+local TIER_STEP, TIER_FADE = 18, 6 -- the map's fruits open one by one (weakest first) every 18 s, fading in over 6 s
+local ROT_START, ROT_EVERY0, ROT_EVERY_MIN, ROT_RAMP = 25, 9, 2.5, 20 -- first rotten fruit, then every 9 s -> 2.5 s
+local ROT_MAX0, ROT_MAX = 2, 8 -- alive at once: 2 + 1 per 30 s, up to 8
+local ROT_HIT = 0.08 -- share of max stamina a bite takes (a bot that never dodges took 6-7 bites in a 1 min hunt)
+local ROT_IFRAMES = 1.0
+local ROT_HP = 1.5 -- x the toughest fruit open now
+local ROT_C = hex(0x8A9A3A)
 local STRIP_TIME = 3 -- pre-run token strip, seconds after landing
 local ARMOR_TIME = 6
 local AUTO_C = hex(0x5CC85A)
@@ -303,6 +321,9 @@ function Hunt:enter(params)
 	self.loot, self.seeds = {}, 0
 	self.stamina = s.maxStamina
 	self.windCap, self.windArmed = 0, false
+	self.ht, self.combo, self.comboT, self.bestCombo, self.comboPop = 0, 0, 0, 0, 0
+	self.rotT, self.nRot, self.hurtT = ROT_START, 0, 0
+	self.tierSeen = 0
 	self.grace = 1
 	self.xp, self.xpNeed, self.starOut = 0, Config.Base.xpToStar, false
 	self.progress = 0
@@ -325,6 +346,7 @@ function Hunt:enter(params)
 	-- first-session tutorial tips: the very first hunt; the first boss ever says what it is for
 	self.tut = (ctx.data.runs or 0) == 0 and Tutorial.active(ctx.data)
 	self.tutT = 0
+	if self.tut then self.rotT = ROT_START + 20 end -- the very first hunt meets rotten fruit a bit later
 	self.firstBoss = (ctx.data.rebirths or 0) == 0 and next(ctx.data.bosses) == nil
 	-- funnels: runs counts finished hunts (Hunt:commit)
 	local runs = ctx.data.runs or 0
@@ -397,7 +419,6 @@ function Hunt:recalc()
 	self.pver = pr and pr.version or 0
 	local s = self.ctx.stats(self.run)
 	if self.newbie then s.maxStamina += NEWBIE_STAMINA end
-	s.maxStamina += Config.EARLY_STAMINA[self.map] or 0 -- variant C: long hunts on the first maps
 	self.s = s
 	-- rebirth damage multiplier, shown small after the map name ("x1.5 DMG"); nil without rebirths
 	local rb = s.rebirthDamage or 1
@@ -416,6 +437,12 @@ function Hunt:recalc()
 		defs, vals, total = { Config.Fruits[1] }, { 1 }, 1
 	end
 	self.wDefs, self.wVals, self.wTotal = defs, vals, total
+	-- long hunts: rank = order the fruits open in (weakest first)
+	local order = table.clone(defs)
+	table.sort(order, function(a, b) return a.hp < b.hp end)
+	local rank = {}
+	for i, f in order do rank[f.id] = i - 1 end
+	self.rank, self.order = rank, order
 	-- kill hitstop + shake for the tough fruits of this pool only (was hp >= 20: on maps 4+ that was every fruit,
 	-- and with the faster spawn the screen shook on every kill)
 	local top = 0
@@ -549,14 +576,104 @@ function Hunt:slashCols(): (number, number?)
 	return WHITE, nil
 end
 
+-- how far a fruit has opened at this point of the hunt (0..1): weakest open at once, one more every TIER_STEP s
+function Hunt:openness(def): number
+	local at = (self.rank[def.id] or 0) * TIER_STEP
+	if at <= 0 then return 1 end
+	return math.clamp((self.ht - at) / TIER_FADE + 1, 0, 1)
+end
+
 function Hunt:pickFruit()
-	local r = random() * self.wTotal
 	local defs, vals = self.wDefs, self.wVals
+	local total = 0
+	for i = 1, #defs do total += vals[i] * self:openness(defs[i]) end
+	local r = random() * total
 	for i = 1, #defs do
-		r -= vals[i]
+		r -= vals[i] * self:openness(defs[i])
 		if r <= 0 then return defs[i] end
 	end
-	return defs[#defs]
+	return defs[1]
+end
+
+-- the toughest fruit open now (rotten fruits copy its look, their HP scales off it)
+function Hunt:topOpen()
+	local best = self.order[1]
+	for _, f in self.order do
+		if self:openness(f) >= 1 then best = f end
+	end
+	return best
+end
+
+function Hunt:spawnRotten()
+	local def = self:topOpen()
+	local e = self:newEnt()
+	e.kind = "rotten"
+	e.def = def
+	e.sprite = Art.rotten(def.sprite)
+	e.r = max(e.sprite.w, e.sprite.h) / 2
+	e.hp = def.hp * self.hpMul * ROT_HP
+	e.maxHp = e.hp
+	e.spd = min(46, 22 + self.ht * 0.08) * max(0.3, 1 - self.s.fruitSlow)
+	-- creep in from the edge farthest from the samurai
+	local x0, y0, x1, y1 = self:bounds(e)
+	local p = self.p
+	if random() < 0.5 then
+		e.x, e.y = p.x < A.x + A.w / 2 and x1 or x0, y0 + random() * (y1 - y0)
+	else
+		e.x, e.y = x0 + random() * (x1 - x0), p.y < A.y + A.h / 2 and y1 or y0
+	end
+	e.ang = atan2(p.y - e.y, p.x - e.x)
+	self.nRot += 1
+	self.fx:burst(e.x, e.y, ROT_C, 8, 40)
+	return e
+end
+
+-- a rotten fruit reached the samurai: a bite of stamina, the combo breaks, a moment of safety
+function Hunt:bite(e)
+	local s, p = self.s, self.p
+	if self.timers.armor > 0 then
+		e.pvx, e.pvy = (e.x - p.x) * 4, (e.y - p.y) * 4
+		return
+	end
+	local dmg = s.maxStamina * ROT_HIT
+	self.stamina -= dmg
+	self.hurtT = ROT_IFRAMES
+	if self.combo >= 5 then self:floatText(p.x, p.y - 34, "COMBO LOST", LGRAY, { life = 0.8, vy = -12 }) end
+	self.combo, self.comboT = 0, 0
+	self:floatText(p.x, p.y - 22, "-" .. fmt(dmg), RED, { big = true, life = 0.8, vy = -18 })
+	self.fx:burst(p.x, p.y, ROT_C, 12, 70)
+	self.fx:shake(2.5, 0.2)
+	self.hitstop = max(self.hitstop, 0.05)
+	local dx, dy = e.x - p.x, e.y - p.y
+	local d = sqrt(dx * dx + dy * dy) + 0.01
+	e.pvx, e.pvy = dx / d * 140, dy / d * 140
+	e.stun = 1.6 -- knocked back and dazed: time to cut it
+	p.vx, p.vy = -dx / d * 120, -dy / d * 120
+	self.ctx.sfx("deny", 0.9, 0.7)
+	self:count("bites", 1)
+end
+
+-- a kill in a row: combo up, stamina back (capped with Second Wind by windCap)
+function Hunt:comboKill(x: number, y: number)
+	self.combo += 1
+	self.comboT = COMBO_WINDOW
+	self.comboPop = 0.15
+	if self.combo > self.bestCombo then self.bestCombo = self.combo end
+	local gain = min(self:drainRate() * COMBO_PER_KILL * min(1, self.combo / COMBO_FULL), self.windCap)
+	if gain > 0 then
+		self.windCap -= gain
+		self.stamina = min(self.s.maxStamina, self.stamina + gain)
+	end
+	if COMBO_MARKS[self.combo] then
+		self:floatText(self.p.x, self.p.y - 30, "COMBO x" .. self.combo .. "!", COIN, { big = true, scale = 2, life = 1, vy = -14 })
+		self.fx:ring(self.p.x, self.p.y, 4, 30, COIN, 0.35)
+		self.ctx.sfx("card", 0.8, 1 + min(0.5, self.combo / 400))
+	end
+end
+
+-- stamina lost per second now
+function Hunt:drainRate(): number
+	return self.mapDef.drain * DRAIN_K * (1 + self.ht / (self.newbie and NEWBIE_RAMP or DRAIN_RAMP)) * ((self.boss and not self.firstBoss) and 1.5 or 1)
 end
 
 function Hunt:radius(): number
@@ -591,6 +708,7 @@ function Hunt:newEnt()
 	e.ltick = 0
 	e.frozen = 0
 	e.giant = false
+	e.stun = 0
 	table.insert(self.ents, e)
 	return e
 end
@@ -927,6 +1045,16 @@ function Hunt:kill(e)
 		self.slicedOnce = true
 		Funnels.ob(ctx, "slice1")
 	end
+	if e.kind == "rotten" then
+		self.nRot -= 1
+		self.fx:burst(e.x, e.y, ROT_C, 14, 80)
+		self.fx:burst(e.x, e.y, hex(0x5E3A6A), 6, 50)
+		self:addStain(e.x, e.y + e.r - 3, ROT_C, 1)
+		if self.killSfx ~= "giant" then self.killSfx = "splat" end
+		self:count("rotten", 1)
+		self:comboKill(e.x, e.y)
+		return
+	end
 	local def = e.def
 	local c = self:jc(def, self.hits)
 	local sc = e.scale
@@ -960,6 +1088,7 @@ function Hunt:kill(e)
 	local n = (dbl and 2 or 1) * (e.giant and GIANT_LOOT or 1)
 	self:addLoot(def.id, n)
 	self:count("kills", 1)
+	self:comboKill(e.x, e.y)
 	if e.giant then
 		self:count("giants", 1)
 		self.fx:ring(e.x, e.y, 4, 26, WHITE, 0.3)
@@ -2166,6 +2295,13 @@ end
 function Hunt:step(dt: number)
 	local s, p, fx = self.s, self.p, self.fx
 	self.t += dt
+	if p.landed and self.state == "play" then self.ht += dt end
+	if self.comboT > 0 then
+		self.comboT -= dt
+		if self.comboT <= 0 then self.combo = 0 end
+	end
+	if self.comboPop > 0 then self.comboPop -= dt end
+	if self.hurtT > 0 then self.hurtT -= dt end
 	local tm = self.timers
 	tm.armor, tm.big, tm.rage = max(0, tm.armor - dt), max(0, tm.big - dt), max(0, tm.rage - dt)
 	tm.frenzy, tm.freeze = max(0, tm.frenzy - dt), max(0, tm.freeze - dt)
@@ -2265,7 +2401,7 @@ function Hunt:step(dt: number)
 		end
 		local frenzy = tm.frenzy > 0
 		self.spawnT += dt
-		local interval = frenzy and s.spawnInterval / 3 or s.spawnInterval
+		local interval = (frenzy and s.spawnInterval / 3 or s.spawnInterval) / min(SPAWN_MAX, 1 + self.ht / SPAWN_RAMP)
 		local maxF = frenzy and s.maxFruits + 15 or s.maxFruits
 		while self.spawnT >= interval do
 			self.spawnT -= interval
@@ -2276,6 +2412,26 @@ function Hunt:step(dt: number)
 			elseif self.nFruits < maxF then
 				local e = self:spawnFruit(self:pickFruit())
 				if frenzy then fx:burst(e.x, e.y, hex(0xA8F088), 4, 30) end
+			end
+		end
+		-- long hunts: a new fruit of this map opens every TIER_STEP s; rotten fruits come more and more often
+		local opened = floor(self.ht / TIER_STEP)
+		if opened > self.tierSeen and opened <= #self.order - 1 then
+			self.tierSeen = opened
+			local f = self.order[opened + 1]
+			self:floatText(A.x + A.w / 2, A.y + 26, "NEW: " .. self.upName[f.id] .. "S", COIN, { big = true, life = 1.6, vy = -6 })
+			self.ctx.sfx("item", 0.6)
+		end
+		self.rotT -= dt
+		if self.rotT <= 0 then
+			self.rotT = max(ROT_EVERY_MIN, ROT_EVERY0 - self.ht / ROT_RAMP) * (self.newbie and 1.5 or 1)
+			local cap = self.newbie and 1 + floor(self.ht / 45) or ROT_MAX0 + floor(self.ht / 30) -- first hunts: gentler
+			if self.nRot < min(ROT_MAX, cap) then
+				self:spawnRotten()
+				self:count("rottenSeen", 1)
+				if (self.ctx.data.counters.rottenSeen or 0) <= 1 then -- the first rotten fruit ever
+					self:banner("ROTTEN FRUIT! DON'T LET IT BITE", ROT_C, 2)
+				end
 			end
 		end
 		if s.thunder > 0 then
@@ -2340,6 +2496,18 @@ function Hunt:step(dt: number)
 			local vx, vy
 			if frozen then
 				vx, vy = 0, 0
+			elseif e.kind == "rotten" then
+				-- creeps after the samurai, wobbling a little
+				local dx, dy = p.x - e.x, p.y - e.y
+				local d = sqrt(dx * dx + dy * dy) + 0.01
+				local wob = sin(e.age * 3 + e.phase) * 0.5
+				if e.stun > 0 then
+					e.stun -= dt
+					vx, vy = 0, 0
+				else
+					vx, vy = (dx / d - dy / d * wob) * sp, (dy / d + dx / d * wob) * sp
+					if d < e.r + 6 and self.hurtT <= 0 and self.state == "play" and p.landed then self:bite(e) end
+				end
 			elseif e.kind == "boss" then
 				local dx, dy = e.x - p.x, e.y - p.y
 				local d = sqrt(dx * dx + dy * dy) + 0.01
@@ -2385,6 +2553,9 @@ function Hunt:step(dt: number)
 					self.nItems -= 1
 					fx:burst(e.x, e.y, WHITE, 5, 30)
 				end
+			elseif e.kind == "rotten" and random() < dt * 6 then
+				-- stink: little dark-green puffs rising
+				fx:particle(e.x + random(-6, 6), e.y - e.r * 0.5, (random() - 0.5) * 6, -12, random() < 0.5 and ROT_C or hex(0x5E3A6A), 0.6, 1, 0)
 			elseif e.golden and random() < dt * 7 then
 				fx:particle(e.x + random(-7, 7), e.y + random(-7, 5), 0, -10, random() < 0.5 and WHITE or COIN, 0.45, 1, 0)
 			end
@@ -2608,9 +2779,9 @@ function Hunt:step(dt: number)
 		if self.grace > 0 then
 			self.grace -= dt
 		elseif tm.armor <= 0 and self.state == "play" then
-			local rate = self.mapDef.drain * ((self.boss and not self.firstBoss) and 1.5 or 1)
+			local rate = self:drainRate()
 			self.stamina -= rate * dt
-			self.windCap = min(self.windCap + rate * WIND_SHARE * dt, rate * WIND_BANK)
+			self.windCap = min(self.windCap + rate * REFUND_SHARE * dt, rate * REFUND_BANK)
 		end
 	end
 	if self.stamina <= 0 and self.state == "play" then
@@ -2705,6 +2876,11 @@ function Hunt:drawEnt(c, e, t: number)
 		sy *= 1 - 0.3 * e.sq
 	end
 	local flash = e.flash > 0 and WHITE or nil
+	if e.kind == "rotten" then
+		-- danger read: a dark purple pool under it and a pulsing purple outline
+		c:disc(e.x, base - 2, e.r + 2, hex(0x3A1E4A), 0.6)
+		if not flash and floor(t * 4 + e.phase) % 2 == 0 then c:outline(spr, floor(e.x - spr.w / 2), floor(base - bob - spr.h), hex(0xB04ADA)) end
+	end
 	if frozen and e.kind ~= "boss" then
 		-- frozen: ice tint (blinks back to normal in the last half second)
 		if e.frozen > 0.5 or floor(e.frozen * 12) % 2 == 0 then spr = iceOf(spr) end
@@ -2714,7 +2890,7 @@ function Hunt:drawEnt(c, e, t: number)
 		-- slowed boss: dithered ice over it
 		if frozen and not flash then sblit(c, iceOf(spr), e.x, base - bob, sx, sy, nil, 0.4, false) end
 	end
-	if e.hpShow and e.kind == "fruit" and e.maxHp > 1 and e.hp > 0 then
+	if e.hpShow and (e.kind == "fruit" or e.kind == "rotten") and e.maxHp > 1 and e.hp > 0 then
 		local by = floor(e.y - hh - 6)
 		local bw = e.giant and 22 or 12
 		c:bar(floor(e.x) - floor(bw / 2), by, bw, 4, e.hp / e.maxHp, hex(0x7CE04A))
@@ -2737,7 +2913,8 @@ function Hunt:drawPlayer(c)
 		sx, sy = 1 + 0.3 * p.sq, 1 - 0.25 * p.sq
 	end
 	if p.drop > 0 then sx, sy = 0.85, 1.2 end
-	sblit(c, spr, p.x, p.y + spr.h / 2, sx, sy, nil, 1, p.flip)
+	local hurt = self.hurtT > 0 and floor(self.hurtT * 14) % 2 == 0 -- bitten: red blink
+	sblit(c, spr, p.x, p.y + spr.h / 2, sx, sy, hurt and RED or nil, 1, p.flip)
 end
 
 function Hunt:drawWorld(c)
@@ -3009,6 +3186,18 @@ function Hunt:drawHud(c)
 		c:text(self.bossName, W / 2, 2, WHITE, T_C)
 		c:bar(W / 2 - 90, 14, 180, 12, boss.hp / boss.maxHp, BOSSRED)
 		c:text(Font.num(max(0, boss.hp)), W / 2, 16, WHITE, T_CS)
+	end
+	-- hunt clock (top center while no boss) and combo (bottom left, above the map name)
+	if not (boss and not boss.dead) and self.p.landed then
+		local ht = floor(self.ht)
+		c:text(string.format("%d:%02d", ht // 60, ht % 60), W / 2, 4, WHITE, T_C)
+	end
+	if self.combo >= 2 then
+		-- under the clock (under the boss bar while a boss is up); gold once it refunds the full amount
+		local col = self.combo >= COMBO_FULL and COIN or WHITE
+		local cy = ((boss and not boss.dead) and 30 or 16) - (self.comboPop > 0 and 1 or 0)
+		c:text("x" .. self.combo .. " COMBO", W / 2, cy, col, T_C)
+		c:bar(W / 2 - 25, cy + 11, 50, 3, self.comboT / COMBO_WINDOW, col)
 	end
 	-- quota (bottom center)
 	local qy = H - 12

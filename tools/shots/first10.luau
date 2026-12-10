@@ -19,7 +19,7 @@ d.tut = 1
 d.runs = 0
 ctx.go("Hunt", { map = 1 })
 local h = current
-check(h.s.maxStamina == Config.Base.maxStamina + 10 + (Config.EARLY_STAMINA[1] or 0), "first hunt: max stamina +10 (" .. h.s.maxStamina .. ")")
+check(h.s.maxStamina == Config.Base.maxStamina + 18, "first hunt: max stamina +18 (" .. h.s.maxStamina .. ")")
 check(Config.FruitIndex.apple.hp == 1, "apples have 1 HP")
 local w = Config.fruitWeights(1, d, h.s)
 check((w.cherry or 0) > 0 and (w.cherry or 0) < Config.Maps[1].pool.cherry, "cherries on map 1 before Cherry Grove, at reduced weight")
@@ -98,7 +98,7 @@ if h.boss then h:killBoss(h.boss) end
 h:commit()
 check(d.quota["1"] == nil and d.bossLeft["1"] == nil, "boss beaten: quota and boss HP cleared")
 ctx.go("Hunt", { map = 1 })
-check(current.s.maxStamina == Config.Base.maxStamina + (Config.EARLY_STAMINA[1] or 0) or (d.runs or 0) < 3, "newbie bonus ends after 3 hunts")
+check(current.s.maxStamina == Config.Base.maxStamina + 0 or (d.runs or 0) < 3, "newbie bonus ends after 3 hunts")
 
 -- 5. rebirth clears the carry-over too
 d.quota["5"], d.bossLeft["5"] = 300, 0.5

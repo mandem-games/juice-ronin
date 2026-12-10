@@ -109,6 +109,9 @@ local function ramp(list)
 	end
 end
 function Art.golden(name: string) return Art.map(name, "gold", ramp(GOLD)) end
+-- rotten fruit (hunt enemies, 2026-12-10): any fruit sprite in sickly olive-brown
+local ROT = { hex(0x1E1226), hex(0x3A2244), hex(0x553A4A), hex(0x5E6A2A), hex(0x76882E), hex(0x98AA46) }
+function Art.rotten(name: string) return Art.map(name, "rot", ramp(ROT)) end
 function Art.diamond(name: string) return Art.map(name, "diamond", ramp(DIAMOND)) end
 -- dark silhouette (shadow clone, hidden)
 function Art.silhouette(name: string, color: number?)
